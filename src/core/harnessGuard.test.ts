@@ -51,13 +51,13 @@ test('validateToolInvocation permanently blocks write/trade tools, enforces leas
 test('Agent Skills & Read-Only Tool Registry expose full PRD FR-05 contracts', () => {
   assert.equal(HARNESS_SKILLS.length, 8);
   assert.ok(HARNESS_SKILLS.some((s) => s.id === 'skill-market-sector-regime'));
-  assert.equal(HARNESS_READONLY_TOOLS.length, 8);
+  assert.equal(HARNESS_READONLY_TOOLS.length, 7);
   assert.ok(HARNESS_SKILLS.every((s) => s.readOnly && s.methodology.length > 10 && s.workflowSteps.length >= 3));
   assert.ok(HARNESS_READONLY_TOOLS.every((t) => t.readOnly && t.inputContract.length > 0 && t.timeoutMs > 0));
 
-  assert.equal(resolveAllowedDeepSeekModel('default', 'deepseek-chat'), 'deepseek-chat');
-  assert.equal(resolveAllowedDeepSeekModel('deepseek-reasoner', 'deepseek-chat'), 'deepseek-reasoner');
-  assert.throws(() => resolveAllowedDeepSeekModel('gpt-4o-unauthorized', 'deepseek-chat'));
+  assert.equal(resolveAllowedDeepSeekModel('default', 'deepseek-flash'), 'deepseek-flash');
+  assert.equal(resolveAllowedDeepSeekModel('deepseek-v4-pro', 'deepseek-flash'), 'deepseek-v4-pro');
+  assert.throws(() => resolveAllowedDeepSeekModel('gpt-4o-unauthorized', 'deepseek-flash'));
   assert.equal(clampMaxToolTurns(99), 4);
   assert.equal(clampMaxToolTurns(0), 1);
 });

@@ -1,0 +1,64 @@
+.si{color:var(--ink);font:14px/1.75 "Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;container:impact / inline-size;min-width:0;font-variant-numeric:tabular-nums;--border:1px solid var(--line)}
+.si header,.si nav,.si-actions,.si button,.si h3,.si-legend{display:flex;align-items:center;gap:8px}
+.si header,.si nav,.si-actions,.si-legend,.si h3{flex-wrap:wrap}
+.si header{padding:4px 0 12px}
+.si h2,.si h3{font-size:15px;font-weight:650;line-height:1.55;margin:0}
+.si h3{font-size:14px;justify-content:space-between}
+.si header button:last-child{margin-left:auto}
+.si button,.si a,.si summary{cursor:pointer;color:var(--accent)}
+.si button{padding:4px 7px;border-radius:3px}
+.si button:hover,.si button[aria-pressed=true]{background:var(--accent-bg);color:var(--accent)}
+.si p,.si small,.si summary,.si-sources,.si time{color:var(--muted);font-size:12px;font-weight:400}
+.si p{margin:6px 0}
+.si em,.si [role=alert]{color:var(--warning);font-style:normal}
+.si-sources{padding:7px 0;border-block:var(--border);margin-bottom:12px}
+.si-sources span{margin-left:16px}
+.si-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(312px,34%);align-items:start;gap:12px}
+.si-layout section{min-width:0;background:var(--panel);border:var(--border);border-radius:4px;overflow-wrap:anywhere}
+.si aside{display:grid;gap:12px}
+.si aside section,.si article,.si-timeline>p{padding:13px 16px}
+.si article h2{margin-top:6px;font-size:16px}
+.si nav{border-bottom:var(--border);padding:8px 10px;gap:4px}
+.si nav button,.si-legend button{color:var(--muted);font-size:12px}
+.si-check{border-left:2px solid var(--accent);padding-left:10px;margin:14px 0 8px}
+.si-check b{margin-right:9px}
+.si-actions{gap:20px;font-size:12px}
+.si-events,.si-posts{overflow:auto;scrollbar-width:thin;scrollbar-color:var(--line) transparent;max-height:clamp(280px,48vh,680px)}
+.si-events button,.si-posts a{color:var(--ink);text-align:left;width:100%;border-radius:0;border-top:var(--border);padding:10px 15px;align-items:start}
+.si-events button[aria-pressed=true]{box-shadow:inset 2px 0 var(--accent);color:var(--ink)}
+.si time{width:94px;flex:none}
+.si-posts a,.si-events small,.si-posts small{display:block}
+.si-posts{max-height:clamp(200px,35vh,470px)}
+.si-posts a{padding:8px 0}
+.si a:hover{text-decoration:underline}
+.si-key{margin:12px 0 7px;color:var(--muted);font-size:12px}
+.si-key strong{font-size:16px;color:var(--ink);margin-right:6px}
+.si-stack{display:flex;height:9px;margin-bottom:5px}
+.si-stack i,.si-legend i{background:var(--line)}
+.si-legend i{width:8px;height:8px}
+.si-stack i:first-child,.si-legend button:first-child i{background:#4ba4bf}
+.si-stack i:last-child,.si-legend button:last-child i{background:#d18a56}
+.si-legend{justify-content:space-between;gap:1px}
+.si-legend button{padding:3px;gap:4px}
+.si-return{display:grid;grid-template-columns:46px 1fr 66px;align-items:center;gap:5px;font-size:12px;margin-top:4px}
+.si-return b{text-align:right;font-weight:500}
+.si-return div{height:14px;position:relative;background:linear-gradient(90deg,transparent 49.6%,var(--muted) 49.6% 50.4%,transparent 50.4%)}
+.si-return i{position:absolute;top:3px;height:8px}
+.si nav button,.si-legend button,.si p,.si summary,.si-actions,.si small{font-size:13px}
+.si-days{padding:10px 16px;border-bottom:var(--border)}
+.si-days>div:first-child{display:flex;gap:4px 14px;flex-wrap:wrap;align-items:center}
+.si-days [data-group]{display:block;background:#679dc9}
+.si-days [data-group="1"]{background:#41ad9d}
+.si-days [data-group="2"]{background:#bf955d}
+.si-days small i[data-group]{display:inline-block;width:9px;height:9px;margin-right:5px}
+.si-columns{display:flex;overflow-x:auto;scrollbar-width:thin;gap:3px;margin:5px 0}
+.si-columns button{flex:1;min-width:49px;max-width:100px;flex-direction:column;gap:3px;color:var(--muted);font-size:12px;padding:5px}
+.si-columns span{display:flex;flex-direction:column-reverse;height:48px;border-bottom:var(--border);width:100%;align-items:center}
+.si-columns i{width:60%;max-width:34px}
+.si-columns button[aria-pressed=true]{box-shadow:inset 0 -2px var(--accent)}
+.si-days button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+@container impact (max-width:740px){
+ .si-layout{grid-template-columns:minmax(0,1fr)}.si-sources span{display:block;margin:0}
+ .si-events{max-height:220px}.si time{width:51px}.si article,.si aside section{padding:10px}
+ .si nav{padding:5px}.si nav button{padding:4px}.si-events button{padding:8px 10px}
+}

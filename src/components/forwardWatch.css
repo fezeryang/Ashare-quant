@@ -1,0 +1,19 @@
+.fw{min-height:180px;container:forward / inline-size}
+.mb>.fw{max-height:460px}
+.mb .fw>header{padding-inline:8px;gap:3px}
+.mb .fw>header button{font-size:13px;white-space:nowrap;padding:4px 7px}
+.fw>header button:last-child,.fw-tabs select{margin-left:auto}
+.fw-body{overflow:auto;scrollbar-width:thin;padding:10px 14px;line-height:1.7;overflow-wrap:anywhere;min-width:0}
+.fw-tabs{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:5px}
+.fw-tabs button,.fw-tabs select{font-size:13px;border-radius:3px;padding:3px 7px}
+.fw-tabs select{background:var(--bg);border:1px solid var(--line)}
+.fw-body p{font-size:13px;margin:6px 0}
+.fw-body details{padding:7px 0;border-top:1px solid var(--line)}
+.fw-body summary{cursor:pointer;font-size:14px}
+.fw-body summary time{font:600 14px var(--font-mono)}
+.fw-body details[open] summary{color:var(--accent);margin-bottom:8px}
+.fw-body blockquote{border-left:2px solid var(--line);padding-left:10px;margin-block:7px;white-space:pre-wrap}
+.fw-body a,.fw-body .fw-link,.fw-body [data-alert=true]{color:var(--warning)}
+.fw-body a{display:inline-flex;align-items:center}
+.fw-body .fw-event{text-align:left;padding:5px 0}
+@container forward (max-width:355px){.fw>header button:not(:last-child) svg{display:none}.mb .fw>header button{padding:4px;font-size:12px}}

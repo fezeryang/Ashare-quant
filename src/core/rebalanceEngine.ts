@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { roundCnyCents } from './ashareRules.ts';
-import { estimateAShareFees } from './ledger.ts';
+import { estimateOrderCosts } from './tradeCosts.ts';
 import type {
   ComputedPortfolioState,
   DriftPositionRow,
@@ -205,6 +205,7 @@ export function buildRebalanceTradePlan(params: {
   policy: PortfolioPolicy;
   latestPrices: Record<string, { price: number; name?: string; source?: string }>;
   nowIso?: string;
+  blocked?: string[];
 }): TradePlanRecord {
   const nowIso = params.nowIso ?? new Date().toISOString();
   const planId = params.planId ?? `tp-${crypto.randomUUID().slice(0, 8)}`;
@@ -230,7 +231,7 @@ export function buildRebalanceTradePlan(params: {
     maxSingleWeightPct: driftReport.maxSingleWeightPct,
   };
 
-  const riskReasons: string[] = [];
+  const riskReasons: string[] = [...(params.blocked ?? [])];
   if (!driftReport.reconciliationPassed || state.totalEquityCny === null || state.totalEquityCny <= 0) {
     riskReasons.push(
       state.totalEquityCny === null
@@ -273,7 +274,7 @@ export function buildRebalanceTradePlan(params: {
     return db - da; // highest positive drift (needs SELL) first
   });
 
-  if (equity > 0) {
+  if (equity > 0 && !params.blocked?.length) {
     // Pass 1: SELL legs
     for (const row of orderedRows) {
       if (row.driftPct === null || !row.needsRebalance) continue;
@@ -313,9 +314,7 @@ export function buildRebalanceTradePlan(params: {
       if (executableShares <= 0) continue;
 
       const gross = roundCnyCents(executableShares * row.marketPriceCny);
-      const fees = estimateAShareFees('SELL', gross);
-      const slippage = roundCnyCents(gross * (policy.slippageBps / 10000));
-      const totalFriction = roundCnyCents(fees.totalCostCny + slippage);
+      const { fees, slippage, totalFriction } = estimateOrderCosts('SELL', gross, policy.slippageBps);
 
       projectedCash = roundCnyCents(projectedCash + gross - totalFriction);
       totalTradedGross = roundCnyCents(totalTradedGross + gross);
@@ -372,9 +371,7 @@ export function buildRebalanceTradePlan(params: {
       if (executableShares <= 0) continue;
 
       const gross = roundCnyCents(executableShares * row.marketPriceCny);
-      const fees = estimateAShareFees('BUY', gross);
-      const slippage = roundCnyCents(gross * (policy.slippageBps / 10000));
-      const totalFriction = roundCnyCents(fees.totalCostCny + slippage);
+      const { fees, slippage, totalFriction } = estimateOrderCosts('BUY', gross, policy.slippageBps);
 
       projectedCash = roundCnyCents(projectedCash - gross - totalFriction);
       totalTradedGross = roundCnyCents(totalTradedGross + gross);
@@ -406,16 +403,18 @@ export function buildRebalanceTradePlan(params: {
   let afterMaxSingleWeight: number | null = equity > 0 ? 0 : null;
   const targetLookup = new Map(policy.targetWeights.map((t) => [t.symbol, t.targetWeightPct]));
 
-  if (equity > 0) {
+  const netEquity = roundCnyCents(equity - totalFeeAndTax - totalSlippage);
+  if (equity > 0 && netEquity <= 0) riskReasons.push('扣除费用后净值不足');
+  if (netEquity > 0) {
     for (const [sym, val] of postValueBySymbol.entries()) {
-      const postW = Number(((val / equity) * 100).toFixed(2));
+      const postW = (val / netEquity) * 100;
       const tgt = targetLookup.get(sym) ?? 0;
       afterMaxSingleWeight = Math.max(afterMaxSingleWeight ?? 0, postW);
       afterMaxAbsDrift = Math.max(afterMaxAbsDrift ?? 0, Math.abs(Number((postW - tgt).toFixed(2))));
     }
   }
 
-  const projectedCashPct = equity > 0 ? Number(((projectedCash / equity) * 100).toFixed(2)) : null;
+  const projectedCashPct = netEquity > 0 ? (projectedCash / netEquity) * 100 : null;
   if (projectedCashPct !== null && projectedCashPct < policy.minCashBufferPct - 1e-6) {
     riskReasons.push(
       `再平衡后现金比例 ${projectedCashPct.toFixed(2)}% 仍低于最低现金缓冲 ${policy.minCashBufferPct.toFixed(1)}%`,
@@ -446,10 +445,10 @@ export function buildRebalanceTradePlan(params: {
   const driftAfter = proposedPlan.maxAbsDriftPct ?? driftBefore;
   const driftReduction = Number((driftBefore - driftAfter).toFixed(2));
   const worthTrading =
-    legs.length > 0 && (driftReduction >= 1.0 || (holdBaseline.maxSingleWeightPct ?? 0) > policy.maxSinglePositionWeightPct);
+    riskReasons.length === 0 && legs.length > 0 && (driftReduction >= 1.0 || (holdBaseline.maxSingleWeightPct ?? 0) > policy.maxSinglePositionWeightPct);
 
   const worthTradingReason =
-    legs.length === 0
+    riskReasons.length ? '试算未通过，请先处理风险事项' : legs.length === 0
       ? '各持仓偏离处于容忍区间或现金/整手限制下无需调仓，建议维持现状 (HOLD_UNCHANGED)'
       : worthTrading
         ? `预计降低最大偏离 ${driftReduction.toFixed(2)} 个百分点，总显性摩擦成本 ¥${(totalFeeAndTax + totalSlippage).toFixed(2)}`

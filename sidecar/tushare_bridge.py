@@ -10,9 +10,9 @@ Investment OS — Tushare 中转代理 Python SDK 桥接器
 
 安全与稳定性规范：
 1. 严禁在代码中硬编码 Token；所有凭证仅通过环境变量 TUSHARE_TOKEN 读取，并在错误/日志中自动脱敏。
-2. 默认开启滑动窗口流控（默认 95 次/分钟，上限不超过 100 次/分钟）。
+2. 通过 SQLite 与 Node 后端共享滑动窗口流控（默认 80 次/分钟，上限 100 次/分钟）。
 3. 内置 3–5 次失败重试与 30 秒间隔退避补偿（默认 4 次重试、间隔 30 秒），保障长链路连续取数不中断。
-4. 仅校验并允许 http:// 或 https:// 协议的代理地址，不执行任何资金下单或外部不可信脚本。
+4. 仅允许 HTTPS 代理地址，不执行任何资金下单或外部不可信脚本。
 
 用法示例：
   export TUSHARE_TOKEN="<your_token>"
@@ -26,17 +26,18 @@ Investment OS — Tushare 中转代理 Python SDK 桥接器
 from __future__ import annotations
 
 import argparse
-import collections
+import sqlite3
+from pathlib import Path
 import json
 import os
 import sys
 import time
 from datetime import datetime, timezone
-from typing import Any, Callable, Deque, TypeVar
+from typing import Any, Callable, TypeVar
 from urllib.parse import urlparse
 
 DEFAULT_TUSHARE_PROXY_URL = "https://tus.sxdata.top/tu_share/"
-DEFAULT_MAX_RPM = 95
+DEFAULT_MAX_RPM = 80
 DEFAULT_MAX_RETRIES = 4
 DEFAULT_RETRY_DELAY_SEC = 30.0
 
@@ -48,11 +49,13 @@ def assert_safe_tushare_url(raw_url: str) -> str:
     if not trimmed:
         return DEFAULT_TUSHARE_PROXY_URL
     parsed = urlparse(trimmed)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        raise ValueError(f"不安全的 Tushare 代理地址（仅允许 http/https）: {raw_url}")
-    if parsed.username or parsed.password:
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise ValueError("Tushare 代理地址仅允许 HTTPS")
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
         raise ValueError("Tushare 代理地址禁止携带内嵌认证信息")
-    return trimmed if trimmed.endswith("/") else f"{trimmed}/"
+    if trimmed.rstrip("/") + "/" != DEFAULT_TUSHARE_PROXY_URL:
+        raise ValueError("仅允许指定的 Tushare HTTPS 中转地址")
+    return DEFAULT_TUSHARE_PROXY_URL
 
 
 def redact_token(text: str, token: str) -> str:
@@ -62,23 +65,33 @@ def redact_token(text: str, token: str) -> str:
 
 
 class SlidingWindowRateLimiter:
-    """Thread-safe / single-process sliding-window rate limiter (<= 100 req/min)."""
+    """Shares per-attempt timestamps with src/server/tushareBudget.ts."""
 
     def __init__(self, max_requests_per_minute: int = DEFAULT_MAX_RPM) -> None:
         self.max_rpm = max(1, min(100, int(max_requests_per_minute)))
-        self._timestamps: Deque[float] = collections.deque()
+        self.path = Path(__file__).resolve().parents[1] / "data" / "tushare-budget.sqlite"
+        self.path.parent.mkdir(exist_ok=True)
 
     def acquire(self) -> float:
         waited_total = 0.0
-        window_sec = 60.0
         while True:
-            now = time.monotonic()
-            while self._timestamps and (now - self._timestamps[0]) >= window_sec:
-                self._timestamps.popleft()
-            if len(self._timestamps) < self.max_rpm:
-                self._timestamps.append(now)
-                return waited_total
-            wait_sec = max(0.05, window_sec - (now - self._timestamps[0]) + 0.05)
+            db = sqlite3.connect(self.path, timeout=1)
+            try:
+                with db:
+                    db.execute("CREATE TABLE IF NOT EXISTS requests(at_ms INTEGER NOT NULL)")
+                    db.execute("BEGIN IMMEDIATE")
+                    now = time.time_ns() // 1_000_000
+                    db.execute("DELETE FROM requests WHERE at_ms <= ?", (now - 60_000,))
+                    count, first = db.execute("SELECT count(*), min(at_ms) FROM requests").fetchone()
+                    minute = ((now + 8 * 3600000) // 60000) % 1440
+                    active = 569 <= minute < 692 or 779 <= minute < 905
+                    ceiling = self.max_rpm - min(12, self.max_rpm // 3) if active else self.max_rpm
+                    if count < ceiling:
+                        db.execute("INSERT INTO requests VALUES (?)", (now,))
+                        return waited_total
+                    wait_sec = (first + 60_005 - now) / 1000
+            finally:
+                db.close()
             time.sleep(wait_sec)
             waited_total += wait_sec
 
@@ -103,9 +116,9 @@ class TusharePythonProxyClient:
         env_delay_ms = float(os.environ.get("TUSHARE_RETRY_DELAY_MS", str(int(DEFAULT_RETRY_DELAY_SEC * 1000))))
 
         self.max_rpm = max(1, min(100, max_rpm if max_rpm is not None else env_rpm))
-        self.max_retries = max(0, min(5, max_retries if max_retries is not None else env_retries))
+        self.max_retries = max(3, min(5, max_retries if max_retries is not None else env_retries))
         self.retry_delay_sec = max(
-            0.0, retry_delay_sec if retry_delay_sec is not None else env_delay_ms / 1000.0
+            30.0, retry_delay_sec if retry_delay_sec is not None else env_delay_ms / 1000.0
         )
         self.limiter = SlidingWindowRateLimiter(self.max_rpm)
         self._pro = None
@@ -125,6 +138,18 @@ class TusharePythonProxyClient:
             pro = ts.pro_api(self.token)
             # 按中转代理服务规范覆写 DataApi 内部请求地址
             pro._DataApi__http_url = self.api_url  # noqa: SLF001
+            # One pro_bar invocation may issue daily, daily_basic and adj_factor separately.
+            # Gate each SDK query and sanitize exceptions before pro_bar prints them.
+            query = pro.query
+
+            def gated_query(*args: Any, **kwargs: Any) -> Any:
+                self.limiter.acquire()
+                try:
+                    return query(*args, **kwargs)
+                except Exception as exc:
+                    raise RuntimeError(redact_token(str(exc), self.token)) from None
+
+            pro.query = gated_query
             self._pro = pro
             self._ts = ts
         return self._ts, self._pro
@@ -135,12 +160,13 @@ class TusharePythonProxyClient:
         total_attempts = 1 + self.max_retries
 
         for attempt in range(1, total_attempts + 1):
-            self.limiter.acquire()
             try:
                 return fn(ts, pro)
             except Exception as exc:  # noqa: BLE001
                 safe_msg = redact_token(str(exc), self.token)
                 last_error = RuntimeError(safe_msg)
+                if any(term in safe_msg.lower() for term in ("无效", "过期", "没有接口权限", "invalid token")):
+                    raise last_error from None
                 if attempt <= self.max_retries:
                     print(
                         f"[tushare_bridge] 第 {attempt}/{total_attempts} 次调用失败（{safe_msg}），"
@@ -180,6 +206,7 @@ class TusharePythonProxyClient:
                 "api": pro,
                 "ts_code": ts_code.strip().upper(),
                 "adj": adj,
+                "retry_count": 1,
             }
             if start_date:
                 kwargs["start_date"] = start_date
@@ -211,10 +238,9 @@ def inspect_tushare_sdk_environment() -> dict[str, Any]:
         "modules": modules,
         "token_configured": len(token) > 0,
         "api_url": api_url,
-        "rate_limit_rpm": int(os.environ.get("TUSHARE_MAX_RPM", str(DEFAULT_MAX_RPM))),
-        "max_retries": int(os.environ.get("TUSHARE_MAX_RETRIES", str(DEFAULT_MAX_RETRIES))),
-        "retry_delay_sec": float(os.environ.get("TUSHARE_RETRY_DELAY_MS", str(int(DEFAULT_RETRY_DELAY_SEC * 1000))))
-        / 1000.0,
+        "rate_limit_rpm": max(1, min(100, int(os.environ.get("TUSHARE_MAX_RPM", str(DEFAULT_MAX_RPM))))),
+        "max_retries": max(3, min(5, int(os.environ.get("TUSHARE_MAX_RETRIES", str(DEFAULT_MAX_RETRIES))))),
+        "retry_delay_sec": max(30.0, float(os.environ.get("TUSHARE_RETRY_DELAY_MS", "30000")) / 1000.0),
     }
 
 

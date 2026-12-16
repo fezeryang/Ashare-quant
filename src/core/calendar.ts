@@ -34,6 +34,11 @@ const CN_MARKET_HOLIDAYS_2026 = new Set<string>([
   '2026-10-07',
 ]);
 
+const shanghaiClock=new Intl.DateTimeFormat('en-CA',{
+  timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',
+  hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false,weekday:'short',
+});
+
 export function getShanghaiParts(date: Date): {
   dateStr: string;
   weekday: number; // 0 Sun .. 6 Sat
@@ -41,17 +46,7 @@ export function getShanghaiParts(date: Date): {
   minute: number;
   second: number;
 } {
-  const fmt = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Shanghai',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-    weekday: 'short',
-  });
+  const fmt = shanghaiClock;
   const parts = fmt.formatToParts(date);
   const map: Record<string, string> = {};
   for (const p of parts) {

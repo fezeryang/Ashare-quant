@@ -158,7 +158,7 @@ test('computeStockFullDiagnosis synthesizes 5-dimension scores and 1-5D 3-scenar
     estimatedShares: 12.56e8,
   };
 
-  const diag = computeStockFullDiagnosis({
+  const input:Parameters<typeof computeStockFullDiagnosis>[0]={
     symbol: '600519.SH',
     secName: '贵州茅台',
     board: 'SH_MAIN',
@@ -185,8 +185,11 @@ test('computeStockFullDiagnosis synthesizes 5-dimension scores and 1-5D 3-scenar
     financials: [fin],
     midShortDecomposition: null,
     marketSnapshot: null,
-  });
-
+  };
+  const diag=computeStockFullDiagnosis(input);
+  const bank=computeStockFullDiagnosis({...input,industry:'银行'});
+  assert.equal(bank.valuationAnchor.dcfIntrinsicPriceCny,null);
+  assert.match(bank.valuationAnchor.valuationSummary,/金融企业/);
   assert.equal(diag.symbol, '600519.SH');
   assert.ok(diag.compositeScore !== null && diag.compositeScore >= 0 && diag.compositeScore <= 100);
   assert.equal(diag.dimensions.length, 5);
@@ -198,4 +201,18 @@ test('computeStockFullDiagnosis synthesizes 5-dimension scores and 1-5D 3-scenar
   assert.ok(bear.targetPriceLow < latestClose);
   assert.ok(diag.nextDayWatchChecklist.length > 0);
   assert.ok(diag.riskRedlines.length > 0);
+});
+
+test('diagnosis with short history cannot invent volatility, full windows, volume or a composite',()=>{
+  const dailyBars=buildTrendBars(10);
+  const diagnosis=computeStockFullDiagnosis({dailyBars,symbol:'600519.SH',board:'SH_MAIN',industry:'',stStatus:'NORMAL',
+    asOfDate:dailyBars.at(-1)!.date,secName:'测试',latestPrice:dailyBars.at(-1)!.close,dailyBasic:null,
+    financials:[],marketSnapshot:null,midShortDecomposition:null});
+  assert.equal(diagnosis.compositeScore,null);
+  assert.deepEqual(diagnosis.predictiveScenarios,[]);
+  assert.equal(diagnosis.technicals?.vwap20,null);
+  assert.equal(computeStockTechnicalIndicators(buildTrendBars(20))?.volRatio20d,null);
+  assert.equal(computeStockTechnicalIndicators(buildTrendBars(59))?.vwap60,null);
+  assert.equal(computeStockTechnicalIndicators(buildTrendBars(60).map(b=>({...b,volumeLots:0})))?.vwap20,null);
+  assert.equal(computeStockTechnicalIndicators([...dailyBars,dailyBars[0]]),null);
 });

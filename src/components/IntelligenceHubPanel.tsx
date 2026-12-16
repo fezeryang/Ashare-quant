@@ -30,7 +30,6 @@ import type {
   PdfIngestStatus,
   ResearchReviewStatus,
   ResearchRun,
-  StructuredEventType,
   TerminalResearchContext,
   ToolAuditLog,
 } from '../domain/types';
@@ -46,17 +45,7 @@ import { ShortTermRadarSubPanel } from './intelligence/ShortTermRadarSubPanel';
 import { SkillRegistrySubPanel } from './intelligence/SkillRegistrySubPanel';
 import { StockPredictiveForecastSubPanel } from './intelligence/StockPredictiveForecastSubPanel';
 
-const EVENT_TYPE_LABELS: Record<StructuredEventType, string> = {
-  EARNINGS: '业绩财报',
-  DIVIDEND: '分红派息',
-  BUYBACK: '股份回购',
-  STAKE_CHANGE: '股东增减持',
-  BOND_FINANCING: '再融资/发债',
-  REGULATORY: '监管问询',
-  GOVERNANCE: '治理决议',
-  RISK: '风险提示',
-  OTHER: '一般公告',
-};
+import {EVENT_TYPE_LABELS} from '../core/eventLabels';
 
 const CONFIDENCE_LABELS: Record<EventConfidenceStatus, { label: string; colorClass: string }> = {
   CONFIRMED: { label: '已证实 (CONFIRMED)', colorClass: 'text-emerald-700 dark:text-emerald-400' },
@@ -107,22 +96,32 @@ function formatShanghaiTimestamp(iso: string | null | undefined): string {
 }
 
 export interface IntelligenceHubPanelProps {
+  disclosure?:string;
+  onDisclosure?:(id?:string,page?:number)=>void;
+  forecast?:string;
+  onForecast?:(id:string)=>void;
+  portfolioId?:string;
+  chart?:import('../domain/types').ChartInput;
   requestedSymbol?: string;
+  onTab?:(tab:HubSubTab)=>void;
   requestedSubTab?: HubSubTab | null;
   requestedSourceLabel?: string | null;
   requestedContext?: TerminalResearchContext | string | null;
   requestNonce?: number;
+  onSelection?: (symbol:string)=>void;
   onNavigateToTerminal?: (symbol: string) => void;
 }
 
 export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
-  requestedSymbol,
+  requestedSymbol,portfolioId,chart,onTab,forecast,onForecast,disclosure,onDisclosure,
   requestedSubTab,
   requestedSourceLabel,
   requestedContext,
   requestNonce,
+  onSelection,
   onNavigateToTerminal,
 }) => {
+  const scopeQuery=portfolioId?'portfolioId='+encodeURIComponent(portfolioId):'';
   const [subTab, setSubTab] = useState<HubSubTab>(requestedSubTab ?? 'short-term');
   const [selectedSymbol, setSelectedSymbol] = useState<string>(requestedSymbol || '600519.SH');
   const [customSymbolInput, setCustomSymbolInput] = useState<string>('');
@@ -157,7 +156,7 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
   const [maxToolTurns, setMaxToolTurns] = useState<number>(3);
   const [selectedAnnouncementId, setSelectedAnnouncementId] = useState<string>('');
   const [focusPrompt, setFocusPrompt] = useState<string>(
-    '请基于已入库公告与财报数据，严格区分事实、计算、假设、推断、信息缺口与失效条件，并给出独立反方证伪要点。',
+    '请将新闻、政策与公司公告及财报交叉核对，区分已证实事实与行业假设，列出业务传导、关键反例及失效条件。股吧样本只作背景。',
   );
   const [pauseAfterEvidence, setPauseAfterEvidence] = useState<boolean>(false);
   const [runningHarness, setRunningHarness] = useState(false);
@@ -181,7 +180,7 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
       const refreshQuery = forceRefresh ? '&refresh=1' : '';
       const [annRes, evtRes] = await Promise.all([
         fetch(`/api/intelligence/announcements?symbol=${encodeURIComponent(symbol)}${refreshQuery}`),
-        fetch(`/api/intelligence/events?symbol=${encodeURIComponent(symbol)}`),
+        fetch(`/api/intelligence/events?symbol=${encodeURIComponent(symbol)}&${scopeQuery}`),
       ]);
       const annData = await annRes.json();
       const evtData = await evtRes.json();
@@ -189,6 +188,19 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
       if (!evtRes.ok) throw new Error(evtData.error || '加载事件流失败');
 
       const annList: HubAnnouncementItem[] = annData.announcements ?? [];
+      if(disclosure){
+        const r=await fetch('/api/discovery/?symbol='+encodeURIComponent(symbol)+'&disclosure='+encodeURIComponent(disclosure));
+        const source=r.ok?(await r.json() as import('../server/intelligenceGatewayTypes').DiscoveryState).cached.find(a=>a.announcementId===disclosure):undefined;
+        if(!source||!source.publishedAt||source.blocked||source.document?.status!=='INGESTED'){
+          setSelectedAnnouncementId('');
+          throw Error('所选公告无法核实，请返回事件与证据重新取证。');
+        }
+        if(!annList.some(a=>a.announcementId===disclosure))annList.unshift({
+          announcementId:disclosure,secCode:symbol.slice(0,6),secName:symbol,title:source.title,source:'CNINFO',
+          adjunctUrl:source.url,origin:'REAL_PUBLIC_PROBE',receivedTime:source.firstSeenAt,disclosedTime:source.publishedAt,
+          ingestedStatus:'INGESTED',pageCount:source.document.pageCount,chunkCount:source.document.chunkCount,
+        });
+      }
       setAnnouncements(annList);
       setEvents(evtData.events ?? []);
       setChunkSearchResults(null);
@@ -196,7 +208,7 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
       const firstIngested = annList.find((a) => a.ingestedStatus === 'INGESTED');
       if (firstIngested) {
         setSelectedAnnouncementId((prev) =>
-          annList.some((a) => a.announcementId === prev) ? prev : firstIngested.announcementId,
+          disclosure??(annList.some((a) => a.announcementId === prev) ? prev : ''),
         );
       } else {
         setSelectedAnnouncementId('');
@@ -210,13 +222,13 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
       setLoadingFeed(false);
       setSyncingCninfo(false);
     }
-  }, []);
+  }, [scopeQuery,disclosure]);
 
   const loadHarnessState = useCallback(async () => {
     try {
       const [metaRes, runsRes] = await Promise.all([
         fetch('/api/intelligence/harness/meta'),
-        fetch('/api/intelligence/runs'),
+        fetch('/api/intelligence/runs?'+scopeQuery+'&symbol='+encodeURIComponent(selectedSymbol)),
       ]);
       if (metaRes.ok) {
         const meta = (await metaRes.json()) as HarnessMetaPayload;
@@ -227,10 +239,11 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
           runs: ResearchRun[];
           auditLogs: ToolAuditLog[];
         };
+        runsPayload.runs=runsPayload.runs.filter(r=>r.symbol===selectedSymbol);
         setRuns(runsPayload.runs);
-        setAuditLogs(runsPayload.auditLogs);
+        setAuditLogs(runsPayload.auditLogs.filter(log=>runsPayload.runs.some(r=>r.runId===log.runId)));
         setActiveRun((prev) => {
-          if (!prev && runsPayload.runs.length > 0) return runsPayload.runs[0];
+          if (!prev||prev.symbol!==selectedSymbol) return runsPayload.runs[0]??null;
           if (prev) {
             return runsPayload.runs.find((r) => r.runId === prev.runId) ?? prev;
           }
@@ -240,7 +253,7 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
     } catch {
       // keep existing state cleanly
     }
-  }, []);
+  }, [scopeQuery,selectedSymbol]);
 
   useEffect(() => {
     void loadFeed(selectedSymbol);
@@ -260,6 +273,7 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
         setFocusPrompt(buildTerminalResearchPrompt(requestedContext));
       }
     }
+    if (requestedSubTab) setSubTab(requestedSubTab);
     if (requestNonce && requestNonce > 0) {
       const targetTab = requestedSubTab ?? 'harness';
       setSubTab(targetTab);
@@ -353,11 +367,12 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
     e.preventDefault();
     const cleaned = customSymbolInput.trim().toUpperCase();
     if (!cleaned) return;
-    setSelectedSymbol(cleaned);
+    setSelectedSymbol(cleaned); onSelection?.(cleaned);
     setCustomSymbolInput('');
   };
 
   const handleStartResearchRun = async (customPromptOverride?: string) => {
+    if(disclosure&&(loadingFeed||syncingCninfo||selectedAnnouncementId!==disclosure))return;
     setRunningHarness(true);
     setErrorMsg(null);
     setNoticeMsg(null);
@@ -366,7 +381,7 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          skillId: selectedSkillId,
+          skillId: selectedSkillId,portfolioId,chart,
           symbol: selectedSymbol,
           announcementId: selectedAnnouncementId || null,
           focusPrompt: customPromptOverride ?? focusPrompt,
@@ -390,7 +405,7 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
     setRunningHarness(true);
     setErrorMsg(null);
     try {
-      const res = await fetch(`/api/intelligence/runs/${encodeURIComponent(runId)}/resume`, {
+      const res = await fetch(`/api/intelligence/runs/${encodeURIComponent(runId)}/resume?${scopeQuery}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ focusPrompt }),
@@ -409,7 +424,7 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
   const handlePauseRun = async (runId: string) => {
     setErrorMsg(null);
     try {
-      const res = await fetch(`/api/intelligence/runs/${encodeURIComponent(runId)}/pause`, {
+      const res = await fetch(`/api/intelligence/runs/${encodeURIComponent(runId)}/pause?${scopeQuery}`, {
         method: 'POST',
       });
       const data = await res.json();
@@ -424,7 +439,7 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
   const handleCancelRun = async (runId: string) => {
     setErrorMsg(null);
     try {
-      const res = await fetch(`/api/intelligence/runs/${encodeURIComponent(runId)}/cancel`, {
+      const res = await fetch(`/api/intelligence/runs/${encodeURIComponent(runId)}/cancel?${scopeQuery}`, {
         method: 'POST',
       });
       const data = await res.json();
@@ -445,7 +460,7 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
     setReviewSaving(true);
     setErrorMsg(null);
     try {
-      const res = await fetch(`/api/intelligence/runs/${encodeURIComponent(runId)}/review`, {
+      const res = await fetch(`/api/intelligence/runs/${encodeURIComponent(runId)}/review?${scopeQuery}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ reviewStatus, reviewNote }),
@@ -468,7 +483,7 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
     setPromotingThesis(true);
     setErrorMsg(null);
     try {
-      const res = await fetch(`/api/intelligence/runs/${encodeURIComponent(runId)}/promote-thesis`, {
+      const res = await fetch(`/api/intelligence/runs/${encodeURIComponent(runId)}/promote-thesis?${scopeQuery}`, {
         method: 'POST',
       });
       const data = await res.json();
@@ -519,6 +534,7 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
   };
 
   const handleInspectCitation = (citation: EventCitation) => {
+    if(onDisclosure)return onDisclosure(citation.announcementId,citation.pageNumber);
     setSubTab('events');
     void openDocumentProvenance(citation.announcementId, citation.chunkId);
   };
@@ -558,16 +574,15 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
   const displayedChunks = chunkSearchResults ?? activeChunks;
 
   return (
-    <div className="space-y-6">
-      {/* Header & Symbol Controls */}
-      <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+    <div className="ix-hub space-y-4">
+      <section className="ix-head">
         <div className="flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
           <div className="min-w-0">
             <h1 className="text-lg font-semibold tracking-tight text-slate-900 dark:text-slate-100">
-              DeepSeek 投研情报与 AI 能力中心
+              {subTab==='harness'?'深度研究':subTab==='stock-forecast'?'个股情景':subTab==='factor-qa'?'财报与因子':subTab==='events'?'报告引用快照':'研究工具'}
             </h1>
             <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-              全市场短线情绪周期与龙头/先手潜伏预判、7×24 实时快讯催化、中短线 6 因子财报拆解、巨潮公告 PDF 页码溯源与独立反方核查；严格只读，零交易写库权限。
+              {subTab==='harness'?'核对公司披露与外部消息，查看证据、反例和待查事项。':subTab==='stock-forecast'?'比较不同走势的触发条件和失效边界，核查每条情报的作用。':'公告原文、因子问答及研究设置'}
             </p>
           </div>
 
@@ -577,7 +592,7 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
               value={CORE_SYMBOLS.some((s) => s.symbol === selectedSymbol) ? selectedSymbol : '__custom__'}
               onChange={(e) => {
                 if (e.target.value !== '__custom__') {
-                  setSelectedSymbol(e.target.value);
+                  setSelectedSymbol(e.target.value); onSelection?.(e.target.value);
                 }
               }}
               className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
@@ -623,7 +638,7 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
           </div>
         </div>
 
-        {/* Flat 4-metric KPI strip (zero pills) */}
+        <details className="mt-2 text-xs"><summary>更多研究工具与数据状态</summary>
         <div className="mt-4 grid grid-cols-2 gap-4 border-t border-slate-100 pt-4 dark:border-slate-800 sm:grid-cols-4">
           <div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400">当前标的原件解析</div>
@@ -669,14 +684,14 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
             { id: 'harness' as const, label: 'DeepSeek 投研工作台', icon: Sparkles },
             { id: 'skills' as const, label: 'Skill 与 Tool 能力中心', icon: BookOpen },
             { id: 'security' as const, label: '安全边界与注入审计', icon: ShieldAlert },
-          ].map((tab) => {
+          ].filter(tab=>!onTab||tab.id==='short-term').map((tab) => {
             const Icon = tab.icon;
             const active = subTab === tab.id;
             return (
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setSubTab(tab.id)}
+                onClick={() => onTab?onTab(tab.id):setSubTab(tab.id)}
                 className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
                   active
                     ? 'bg-slate-900 text-white dark:bg-sky-600'
@@ -689,6 +704,7 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
             );
           })}
         </div>
+        </details>
       </section>
 
       {/* Banners */}
@@ -716,14 +732,14 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
         <ShortTermRadarSubPanel
           symbol={selectedSymbol}
           deepseekConfigured={Boolean(harnessMeta?.deepseekConfigured)}
-          deepseekModel={harnessMeta?.deepseekModel ?? 'deepseek-chat'}
-          availableModels={harnessMeta?.availableModels ?? ['deepseek-chat', 'deepseek-reasoner']}
+          deepseekModel={harnessMeta?.deepseekModel ?? 'deepseek-flash'}
+          availableModels={harnessMeta?.availableModels ?? ['deepseek-flash', 'deepseek-v4-pro']}
           onSelectSymbol={(sym) => {
-            setSelectedSymbol(sym);
+            setSelectedSymbol(sym); onSelection?.(sym);
             setNoticeMsg(`已切换当前聚焦标的至 ${sym}。`);
           }}
           onInspectFactorDeepDive={(sym) => {
-            setSelectedSymbol(sym);
+            setSelectedSymbol(sym); onSelection?.(sym);
             setSubTab('factor-qa');
           }}
           onNavigateToTerminal={onNavigateToTerminal}
@@ -732,22 +748,22 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
 
       {/* SUBTAB 0.5: Individual Stock 360° Predictive Multi-Scenario Forecast */}
       {subTab === 'stock-forecast' && (
-        <StockPredictiveForecastSubPanel
+        <StockPredictiveForecastSubPanel key={selectedSymbol} requestedId={forecast} onSelect={onForecast}
           symbol={selectedSymbol}
           deepseekConfigured={Boolean(harnessMeta?.deepseekConfigured)}
-          deepseekModel={harnessMeta?.deepseekModel ?? 'deepseek-chat'}
-          availableModels={harnessMeta?.availableModels ?? ['deepseek-chat', 'deepseek-reasoner']}
+          deepseekModel={harnessMeta?.deepseekModel ?? 'deepseek-flash'}
+          availableModels={harnessMeta?.availableModels ?? ['deepseek-flash', 'deepseek-v4-pro']}
           onNavigateToTerminal={onNavigateToTerminal}
         />
       )}
 
       {/* SUBTAB 1: A-Share Mid-Short Term 6-Factor Decomposition & DeepSeek Grounded Q&A */}
       {subTab === 'factor-qa' && (
-        <MidShortFactorQaSubPanel
+        <MidShortFactorQaSubPanel portfolioId={portfolioId}
           symbol={selectedSymbol}
           deepseekConfigured={Boolean(harnessMeta?.deepseekConfigured)}
-          deepseekModel={harnessMeta?.deepseekModel ?? 'deepseek-chat'}
-          availableModels={harnessMeta?.availableModels ?? ['deepseek-chat', 'deepseek-reasoner']}
+          deepseekModel={harnessMeta?.deepseekModel ?? 'deepseek-flash'}
+          availableModels={harnessMeta?.availableModels ?? ['deepseek-flash', 'deepseek-v4-pro']}
           selectedAnnouncementId={selectedAnnouncementId}
           onInspectCitation={handleInspectCitation}
           onDataSynced={() => {
@@ -984,7 +1000,7 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
                               }
                             >
                               {evt.holdingsMatch.totalSharesHeld > 0
-                                ? `实盘持仓 ${evt.holdingsMatch.totalSharesHeld.toLocaleString()} 股`
+                                ? `当前组合持仓 ${evt.holdingsMatch.totalSharesHeld.toLocaleString()} 股`
                                 : evt.holdingsMatch.inWatchlist
                                   ? '已入自选（当前零持仓）'
                                   : '非持仓观察标的'}
@@ -1163,9 +1179,11 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
 
       {/* SUBTAB 2: FR-05 DeepSeek Research Workbench */}
       {subTab === 'harness' && (
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <div className="ix-study">
           {/* Left 4 cols: Task Configuration & Governance */}
-          <div className="space-y-5 lg:col-span-4">
+          <div className="ix-side">
+            <details className="ix-compose" key={activeRun?.runId??'new'} open={!activeRun||!!requestedContext}>
+              <summary><Sparkles size={16}/>新建研究</summary>
             <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
               <div className="border-b border-slate-100 pb-3 dark:border-slate-800">
                 <h2 className="flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -1173,7 +1191,7 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
                   <span>发起只读 DeepSeek 投研任务</span>
                 </h2>
                 <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                  支持模型路由选择、工具调用轮次预算与断点暂停审批。
+                  选择研究方法、证据范围和工具调用次数。可先暂停检查材料。
                 </p>
               </div>
 
@@ -1214,9 +1232,9 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
                       className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                     >
                       <option value="default">
-                        默认 ({harnessMeta?.deepseekModel ?? 'deepseek-chat'})
+                        默认 ({harnessMeta?.deepseekModel ?? 'deepseek-flash'})
                       </option>
-                      {(harnessMeta?.availableModels ?? ['deepseek-chat', 'deepseek-reasoner']).map(
+                      {(harnessMeta?.availableModels ?? ['deepseek-flash', 'deepseek-v4-pro']).map(
                         (m) => (
                           <option key={m} value={m}>
                             {m}
@@ -1248,13 +1266,16 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
                   <label className="block font-medium text-slate-700 dark:text-slate-300">
                     绑定已解析公告（可选）
                   </label>
+                  {chart && <p className="text-xs">绑定图表 {chart.symbol} · {chart.bars[0].date} 至 {chart.bars.at(-1)?.date} · {chart.bars.length} 根</p>}
+                  <p className="text-xs">仅发送公开证据和你的问题。请勿填写账户、余额或持仓数量。</p>
                   <select
                     aria-label="绑定已解析公告"
                     value={selectedAnnouncementId}
+                    disabled={!!disclosure}
                     onChange={(e) => setSelectedAnnouncementId(e.target.value)}
                     className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   >
-                    <option value="">自动检索 {selectedSymbol} 全部已入库切片</option>
+                    <option value="">{disclosure?'正在核对指定原件 '+disclosure:'局部检索 '+selectedSymbol+' 公告片段（未覆盖全文）'}</option>
                     {announcements
                       .filter((a) => a.ingestedStatus === 'INGESTED')
                       .map((a) => (
@@ -1289,7 +1310,7 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
 
                 <button
                   type="button"
-                  disabled={runningHarness || selectedSkillDef?.status === 'PAUSED'}
+                  disabled={runningHarness || selectedSkillDef?.status === 'PAUSED'||!!disclosure&&(loadingFeed||syncingCninfo||selectedAnnouncementId!==disclosure)}
                   onClick={() => void handleStartResearchRun()}
                   className="w-full rounded-lg bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-sky-600 dark:hover:bg-sky-500"
                 >
@@ -1302,6 +1323,7 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
               </div>
             </section>
 
+            </details>
             {/* Run History Sidebar */}
             <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
               <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3 dark:border-slate-800">
@@ -1310,7 +1332,7 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
                 </h3>
                 <button
                   type="button"
-                  onClick={() => setSubTab('skills')}
+                  onClick={() => onTab?onTab('skills'):setSubTab('skills')}
                   className="text-[11px] text-sky-700 hover:underline dark:text-sky-400"
                 >
                   管理 Skills
@@ -1318,9 +1340,9 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
               </div>
               <div className="max-h-72 divide-y divide-slate-100 overflow-y-auto dark:divide-slate-800">
                 {runs.length === 0 ? (
-                  <p className="px-5 py-6 text-center text-xs text-slate-500">暂无历史研究任务</p>
+                  <p className="px-5 py-6 text-center text-xs text-slate-500">本股暂无研究任务</p>
                 ) : (
-                  runs.slice(0, 12).map((r) => {
+                  runs.map((r) => {
                     const isSelected = activeRun?.runId === r.runId;
                     return (
                       <button
@@ -1335,9 +1357,9 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
                       >
                         <div className="flex items-center justify-between font-mono text-[11px]">
                           <span className="font-semibold text-slate-900 dark:text-slate-100">
-                            {r.symbol} · {r.runId}
+                            {r.symbol} · <span title={r.runId}>{r.runId.slice(0,12)}</span>
                           </span>
-                          <span className="text-slate-500">{r.status}</span>
+                          <span className="text-slate-500">{r.status==='COMPLETED'?'已完成':r.status==='FAILED'?'失败':r.status}</span>
                         </div>
                         <div className="mt-0.5 flex items-center justify-between text-[11px] text-slate-500">
                           <span className="truncate">{r.skillId}</span>
@@ -1354,14 +1376,15 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
           </div>
 
           {/* Right 8 cols: Active Research Report + Tool Call Audit Log */}
-          <div className="space-y-6 lg:col-span-8">
+          <div className="space-y-6">
             <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
               {!activeRun ? (
                 <div className="py-12 text-center text-xs text-slate-500">
-                  请从左侧选择 Skill 与标的并启动一次研究任务，系统将完整记录只读证据、分层认知报告与反方核查结果。
+                  请先选择研究方法和标的，再启动任务。报告将列出证据、反例与核查缺口。
                 </div>
               ) : (
                 <ResearchReportView
+                  key={activeRun.runId}
                   activeRun={activeRun}
                   runningHarness={runningHarness}
                   reviewSaving={reviewSaving}
@@ -1371,7 +1394,12 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
                   onCancel={handleCancelRun}
                   onSubmitReview={handleSubmitReview}
                   onPromoteThesis={handlePromoteThesis}
-                  onInspectCitation={handleInspectCitation}
+                  onInspectCitation={citation=>{
+                    const snapshot=activeRun.evidence;
+                    if(!snapshot?.document || snapshot.document.announcementId!==citation.announcementId)return handleInspectCitation(citation);
+                    setSubTab('events');setActiveDocument(snapshot.document);setActiveChunks(snapshot.chunks);
+                    setChunkSearchResults(null);setHighlightChunkId(citation.chunkId);
+                  }}
                 />
               )}
             </section>

@@ -2,7 +2,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { normalizeAShareSymbolInput, parseAShareSymbol } from '../core/ashareRules.ts';
+import { completedSessions } from './marketDailyTables.ts';
 import { getAShareSessionState } from '../core/calendar.ts';
+import { computePortfolioState } from '../core/ledger.ts';
 import {
   runLocalLatencyBenchmark,
   runMultiModelPortfolioOptimization,
@@ -29,11 +31,16 @@ export async function scanWatchlistAnomaliesAndBenchmark(
   store: InvestmentStore,
   options?: {
     symbols?: readonly string[];
+    focus?:string;
     syncSnapshots?: boolean;
     syncBars?: boolean;
     iterations?: number;
   },
 ): Promise<{
+  tradeDate:string|null;
+  windowStart:string|null;
+  refreshedSymbols:string[];
+  excluded:{symbol:string;name:string;reason:string}[];
   scannedAt: string;
   symbols: string[];
   anomalies: MarketAnomalyItem[];
@@ -44,79 +51,87 @@ export async function scanWatchlistAnomaliesAndBenchmark(
     syncedBars: number;
   };
 }> {
-  const instruments = store.listInstruments();
+  const instruments = store.listInstruments('',18,{watchlistOnly:true});
   const baseSymbols =
     options?.symbols && options.symbols.length > 0
       ? options.symbols.map((s) => parseAShareSymbol(normalizeAShareSymbolInput(s)).symbol)
       : Array.from(
           new Set([
-            ...instruments.filter((i) => i.inWatchlist).map((i) => i.symbol),
+            ...(options?.focus ? [parseAShareSymbol(normalizeAShareSymbolInput(options.focus)).symbol] : []),
+            ...instruments.map(i=>i.symbol),
             ...DEFAULT_QUANT_UNIVERSE,
-            ...instruments.map((i) => i.symbol),
           ]),
         );
 
   const symbols = Array.from(new Set(baseSymbols)).slice(0, 18);
+  const {dates,verified}=completedSessions(store);
+  const tradeDate=verified?dates.at(-1)??null:null;
+  const sessions:string[]=[];
+  if(tradeDate){
+    let t=Date.parse(tradeDate);
+    for(let i=0;i<60 && sessions.length<21;i++,t-=86400000){
+      const date=new Date(t).toISOString().slice(0,10);
+      const day=store.getTradingCalendarDay(date);
+      if(!day)break;
+      if(day.isOpen)sessions.unshift(date);
+    }
+  }
   let syncedQuotes = 0;
-  let syncedBars = 0;
+  const refreshedSymbols = new Set<string>();
 
   if (options?.syncSnapshots || options?.syncBars) {
+    const current = store.getCurrentMarket();
     await Promise.all(
       symbols.map(async (sym) => {
         if (options.syncSnapshots) {
-          const snapRes = await syncSnapshotWithFailover(store, sym);
-          if (snapRes.snapshot && snapRes.snapshot.lastPrice !== null) {
-            syncedQuotes += 1;
-          }
+          const quote = current === undefined
+            ? (await syncSnapshotWithFailover(store, sym)).snapshot
+            : current.get(sym);
+          if (quote?.lastPrice != null) syncedQuotes += 1;
         }
         if (options.syncBars) {
-          const existingBars = store.getDailyBars(sym, 'day', 'QFQ');
-          if (existingBars.length < 25) {
-            const bars = await syncKlineBars(store, sym, 'day', 'QFQ');
-            if (bars.length > 0) syncedBars += 1;
-          }
+          const bars = await syncKlineBars(store,sym,'day','QFQ');
+          if (tradeDate && bars.at(-1)?.date===tradeDate)refreshedSymbols.add(sym);
         }
       }),
     );
   }
 
-  const latestInstruments = store.listInstruments();
-  const namesMap: Record<string, string> = {};
-  const updatedAtMap: Record<string, string | null> = {};
-  for (const inst of latestInstruments) {
-    namesMap[inst.symbol] = inst.name;
-    updatedAtMap[inst.symbol] = inst.latestUpdatedAt;
-  }
-
-  const barsBySymbol = store.getDailyBarsMap(symbols, 'day', 'QFQ');
-  const latestQuotes = store.getLatestPricesMap();
-
-  const anomalies = scanMarketAnomalies({
-    barsBySymbol,
-    latestQuotes,
-    namesMap,
-    updatedAtMap,
-    symbols,
+  // Do not combine unadjusted ticks with prior closes on a different basis.
+  const excluded:{symbol:string;name:string;reason:string}[]=[];
+  const namesMap:Record<string,string>={};
+  const updatedAtMap:Record<string,string|null>={};
+  const barsBySymbol=store.getDailyBarsMap(symbols,'day','QFQ');
+  const eligible=symbols.filter(symbol=>{
+    const bars=barsBySymbol[symbol].slice(-21);
+    const latest=bars.at(-1);
+    const name=store.getInstrument(symbol)?.name || symbol;
+    namesMap[symbol]=name;
+    updatedAtMap[symbol]=latest?.date??null;
+    let reason='';
+    if(!tradeDate || sessions.length<21)reason='交易日历不足';
+    else if(!latest)reason='UNAVAILABLE · 缺前复权日线';
+    else if(latest.date!==tradeDate)reason=`STALE · 末日 ${latest.date}`;
+    else if(bars.length<21)reason=`样本不足 · ${bars.length}/21`;
+    else if(bars.some((b,i)=>b.date!==sessions[i]))reason='交易日缺口，需核对停牌';
+    else if(bars.some(b=>b.origin!=='REAL_AUTHORIZED' || !b.source.startsWith('Tushare ') || b.adjustment!=='QFQ' ||
+      ![b.volumeLots,b.high,b.low,b.open,b.close].every(Number.isFinite) || b.volumeLots<=0 || b.low<=0 ||
+      b.low>Math.min(b.open,b.close) || b.high<Math.max(b.open,b.close)))reason='来源或量价无效';
+    if(reason){excluded.push({symbol,name,reason});return false}
+    barsBySymbol[symbol]=bars;
+    return true;
   });
-
-  const benchmark = runLocalLatencyBenchmark({
-    barsBySymbol,
-    latestQuotes,
-    namesMap,
-    updatedAtMap,
-    symbols,
-    iterations: options?.iterations ?? 40,
-  });
-
+  const input={barsBySymbol,latestQuotes:{},namesMap,updatedAtMap,symbols:eligible};
+  const anomalies=scanMarketAnomalies(input);
+  const benchmark=runLocalLatencyBenchmark({...input,iterations:options?.iterations??40});
   return {
-    scannedAt: new Date().toISOString(),
-    symbols,
-    anomalies,
-    benchmark,
+    scannedAt:new Date().toISOString(),tradeDate,excluded,symbols,anomalies,benchmark,
+    windowStart:sessions.length===21?sessions[0]:null,
+    refreshedSymbols:symbols.filter(s=>refreshedSymbols.has(s)),
     syncSummary: {
       requestedSync: Boolean(options?.syncSnapshots || options?.syncBars),
       syncedQuotes,
-      syncedBars,
+      syncedBars:refreshedSymbols.size,
     },
   };
 }
@@ -181,46 +196,29 @@ export async function applyOptimizerWeightsToPolicy(
   if (!Array.isArray(input.weights) || input.weights.length === 0) {
     throw new Error('缺少可导入的目标权重序列');
   }
-  const minCash = Math.max(0, Math.min(80, Number(input.cashBufferPct)));
-  const maxAllowedEquity = Math.max(0, Number((100 - minCash).toFixed(2)));
-
-  const normalized = input.weights
-    .map((w) => ({
+  const cash = input.cashBufferPct;
+  const cap = input.maxSingleWeightPct;
+  if (!Number.isFinite(cash) || cash < 0 || cash > 100 ||
+      !Number.isFinite(cap) || cap < 1 || cap > 100) {
+    throw new Error('目标方案的现金或单票约束无效');
+  }
+  const normalized = input.weights.map((w) => {
+    if (!Number.isFinite(w.targetWeightPct) || w.targetWeightPct < 0 ||
+        w.targetWeightPct > cap || Number(w.targetWeightPct.toFixed(2)) !== w.targetWeightPct) {
+      throw new Error('目标权重无效或超出单票上限，请重新测算');
+    }
+    return {
       symbol: parseAShareSymbol(normalizeAShareSymbolInput(w.symbol)).symbol,
-      targetWeightPct: Math.max(0, Number(Number(w.targetWeightPct).toFixed(2))),
+      targetWeightPct: w.targetWeightPct,
       rationale: `${input.method} 多模型资产配置权重导入`,
-    }))
-    .filter((w) => w.targetWeightPct > 0);
-
-  if (normalized.length === 0) {
-    throw new Error('所有标的目标权重均为 0%，无法导入组合政策');
+    };
+  });
+  const total = normalized.reduce((sum, w) => sum + w.targetWeightPct, 0);
+  if (total <= 0 || total + cash > 100 + 1e-8) {
+    throw new Error('方案为空或超过现金约束，请重新测算');
   }
-
-  let totalSum = Number(normalized.reduce((acc, item) => acc + item.targetWeightPct, 0).toFixed(2));
-  if (totalSum > maxAllowedEquity) {
-    // Scale down proportionally so rounding never breaches cash buffer invariant
-    const factor = maxAllowedEquity / totalSum;
-    for (const item of normalized) {
-      item.targetWeightPct = Number((item.targetWeightPct * factor).toFixed(2));
-    }
-    totalSum = Number(normalized.reduce((acc, item) => acc + item.targetWeightPct, 0).toFixed(2));
-    if (totalSum > maxAllowedEquity) {
-      const largest = normalized.reduce((best, cur) =>
-        cur.targetWeightPct > best.targetWeightPct ? cur : best,
-      );
-      largest.targetWeightPct = Math.max(
-        0,
-        Number((largest.targetWeightPct - (totalSum - maxAllowedEquity)).toFixed(2)),
-      );
-    }
-  }
-
+  // Import targets only. M4 validates them against the currently saved policy.
   return updatePortfolioPolicyAndMonitor(store, portfolioId, {
-    minCashBufferPct: minCash,
-    maxSinglePositionWeightPct: Math.max(
-      Number(input.maxSingleWeightPct),
-      ...normalized.map((w) => w.targetWeightPct),
-    ),
     targetWeights: normalized,
     syncQuotes: false,
   });
@@ -251,6 +249,7 @@ export function registerModelExperiment(
     throw new Error('modelType 必须为 OPTIMIZER 或 FACTOR');
   }
   const role: ModelExperimentRole = input.role && VALID_ROLES.has(input.role) ? input.role : 'CHALLENGER';
+  if (role === 'CHAMPION' && input.pitVerified !== true) throw new Error('未验证时点的模型不可晋级');
   const now = new Date().toISOString();
 
   return store.saveModelExperiment({
@@ -266,7 +265,7 @@ export function registerModelExperiment(
       typeof input.cvar95DailyPct === 'number' && Number.isFinite(input.cvar95DailyPct)
         ? Number(input.cvar95DailyPct.toFixed(2))
         : null,
-    pitVerified: input.pitVerified ?? true,
+    pitVerified: input.pitVerified === true,
     notes: (input.notes ?? '').trim() || '量化模型实验登记',
     createdAt: now,
     updatedAt: now,
@@ -281,6 +280,9 @@ export function updateModelExperimentRole(
 ): ModelExperimentRecord {
   if (!VALID_ROLES.has(role)) {
     throw new Error(`不支持的实验角色: ${role}`);
+  }
+  if (role === 'CHAMPION' && !store.getModelExperimentById(experimentId)?.pitVerified) {
+    throw new Error('未验证时点的模型不可晋级');
   }
   const updated = store.updateModelExperimentRole(experimentId, role, notes);
   if (!updated) {
@@ -346,7 +348,9 @@ export async function getPortfolioAttributionReport(
       toSync.map(async (sym) => {
         try {
           await syncKlineBars(store, sym, 'day', 'QFQ');
-          await syncSnapshotWithFailover(store, sym);
+          if (sym !== benchmarkSymbol && store.getCurrentMarket() === undefined) {
+            await syncSnapshotWithFailover(store, sym);
+          }
         } catch {
           // Preserve cached real data if upstream times out
         }
@@ -369,15 +373,43 @@ export async function getPortfolioAttributionReport(
 
   const barsBySymbol = store.getDailyBarsMap(holdingSymbols, 'day', 'QFQ');
   const benchQfq = store.getDailyBars(benchmarkSymbol, 'day', 'QFQ');
-  const benchmarkBars =
+  let benchmarkBars =
     benchQfq.length > 0 ? benchQfq : store.getDailyBars(benchmarkSymbol, 'day', 'NONE');
-  const latestPrices = store.getLatestPricesMap();
+  const asOfDate = getAShareSessionState().shanghaiDate;
+  const live = store.getCurrentMarket() !== undefined;
+  const board = store.getCurrentBoard();
+  // An unrelated missing index can make the board partial. Only the selected
+  // benchmark's own checked quote and previous close determine its eligibility.
+  const index = live ? board?.quotes.find(q => q.symbol === benchmarkSymbol) : undefined;
+  const previous = store.getTradingCalendarDay(asOfDate)?.pretradeDate;
+  const priorIndex = benchmarkBars.find(b => b.date === previous);
+  let benchmarkAligned = false;
+  // A temporary endpoint for this calculation only. Never write it to the
+  // completed daily series or compare a live portfolio with yesterday's index.
+  if (index && index.eventTime.slice(0, 10) === asOfDate && priorIndex && index.prevClose !== null &&
+      Math.abs(priorIndex.close - index.prevClose) <= 0.01 && index.openPrice !== null &&
+      index.lowPrice !== null && index.highPrice !== null && index.volumeLots !== null) {
+    benchmarkBars = [...benchmarkBars.filter(b => b.date < asOfDate), {
+      date: asOfDate, open: index.openPrice, high: index.highPrice, low: index.lowPrice,
+      close: index.lastPrice, volumeLots: index.volumeLots, adjustment: 'NONE',
+      source: index.source, origin: index.origin,
+    }];
+    benchmarkAligned = true;
+  }
+  const latestPrices = live ? store.getPriceMarksAt(asOfDate) : store.getLatestPricesMap();
+  // The historical attribution engine can carry forward old closes. Do not let
+  // that convention silently value an open position during a feed outage.
+  if (board || live) {
+    const positions = computePortfolioState(entries, latestPrices, asOfDate).positions;
+    const missing = positions.filter(p => p.marketPriceCny === null).map(p => p.symbol);
+    if (missing.length) throw new Error('组合归因 UNAVAILABLE · 持仓缺少有效报价 ' + missing.join('、'));
+  }
   const namesMap: Record<string, string> = {};
-  for (const inst of store.listInstruments()) {
-    namesMap[inst.symbol] = inst.name;
+  for (const symbol of holdingSymbols) {
+    namesMap[symbol] = latestPrices[symbol]?.name ?? store.getInstrument(symbol)?.name ?? symbol;
   }
 
-  return computePortfolioAttribution({
+  const report = computePortfolioAttribution({
     portfolioId,
     entries,
     latestPrices,
@@ -386,14 +418,36 @@ export async function getPortfolioAttributionReport(
     benchmarkSymbol,
     tradePlans,
     namesMap,
-    asOfDate: getAShareSessionState().shanghaiDate,
+    asOfDate,
   });
+  if (board || live) {
+    const missing = new Set(tradePlans.filter(plan => plan.legs.some(leg => !latestPrices[leg.symbol]))
+      .map(plan => plan.planId));
+    for (const item of report.counterfactuals) {
+      if (!missing.has(item.planId)) continue;
+      item.holdMarkToMarketDeltaCny = null;
+      item.proposedMarkToMarketDeltaCny = null;
+      item.strategyAlphaCny = null;
+      item.evaluationNote = 'UNAVAILABLE · 部分调仓标的缺少有效报价。';
+    }
+  }
+  if (live) {
+    if (!benchmarkAligned) {
+      const last = report.navSeries.at(-1);
+      if (last?.date === asOfDate) last.benchmarkNav = null;
+      report.benchmarkCumulativePct = null;
+      report.excessReturnPct = null;
+    }
+    report.coverageNote = (benchmarkAligned
+      ? '期末持仓和基准按盘中报价估值。'
+      : '期末持仓按盘中报价估值，基准未对齐，暂停计算超额收益。') + report.coverageNote;
+  }
+  return report;
 }
 
 export function getCachedMarketBreadthSummary(
   store: InvestmentStore,
 ): CachedMarketBreadthSummary {
-  const instruments = store.listInstruments();
-  return summarizeCachedMarketBreadth(instruments);
+  return summarizeCachedMarketBreadth(store.marketBreadthRows());
 }
 

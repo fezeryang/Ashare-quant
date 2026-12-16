@@ -6,25 +6,17 @@ import {
   resolveAllowedDeepSeekModel,
 } from '../core/harnessGuard.ts';
 import {
-  assertSafePublicNewsUrl,
   buildForecastEvidenceManifest,
   buildUntrustedNewsEnvelope,
   computeShortTermLeaderRadar,
   enrichForecastPicksWithRadarGroundTruth,
-  mergeAndDedupeNewsFlashes,
-  parseEastmoneyFastNews,
-  parseSina7x24Feed,
-  type InstrumentShortTermMeta,
-  type MarketDailyBasicRow,
-  type MarketDailyRow,
   type TopListSummaryRow,
 } from '../core/shortTermLeaderEngine.ts';
 import { normalizeMarkdownSource, parseLooseJsonObject } from '../core/markdownBlocks.ts';
-import type { TushareTableResponse } from '../core/tushareClient.ts';
+import type { TushareTableResponse, TushareProxyClient } from '../core/tushareClient.ts';
 import type {
   ForecastEvidenceManifest,
   ForecastPipelineStep,
-  MarketNewsFlashItem,
   OpportunityThesis,
   ResearchTokenUsage,
   SecondOrderTransmissionChain,
@@ -42,393 +34,86 @@ import {
   getMidShortFactorAnalysis,
 } from './intelligenceQaService.ts';
 import type { InvestmentStore } from './storage.ts';
-import { getTushareClient } from './tushareService.ts';
+import {
+  MarketDataError, formatYyyymmddToIso, numeric, readMarketStatus,
+  readMarketWindow, requireMarketClient, withMarketStatus, type WithMarketStatus,
+} from './marketDailyTables.ts';
+import { isHistoricalDate } from './marketDataQuality.ts';
 
-const EASTMONEY_FASTNEWS_URL =
-  'https://np-listapi.eastmoney.com/comm/web/getFastNewsList?client=web&biz=web_724&fastColumn=102&sortEnd=&pageSize=25&req_trace=1';
-const SINA_7X24_URL =
-  'https://zhibo.sina.com.cn/api/zhibo/feed?page=1&page_size=25&zhibo_id=152&tag_id=0&dire=f&dpc=1&pagesize=25';
+const RADAR = 'short-term-radar';
 
-function formatYyyymmddToIso(raw: string): string {
-  const s = raw.trim();
-  if (/^\d{8}$/.test(s)) {
-    return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
-  }
-  return s;
-}
-
-function parseTushareDailyTableByDate(raw: TushareTableResponse): MarketDailyRow[] {
-  const fields = raw.data?.fields ?? [];
-  const items = raw.data?.items ?? [];
-  if (fields.length === 0 || items.length === 0) return [];
-  const idx = (name: string) => fields.indexOf(name);
-  const iCode = idx('ts_code');
-  const iDate = idx('trade_date');
-  const iOpen = idx('open');
-  const iHigh = idx('high');
-  const iLow = idx('low');
-  const iClose = idx('close');
-  const iPre = idx('pre_close');
-  const iPct = idx('pct_chg');
-  const iVol = idx('vol');
-  const iAmt = idx('amount');
-
-  const out: MarketDailyRow[] = [];
-  for (const row of items) {
-    const symbol = typeof row[iCode] === 'string' ? row[iCode].trim() : '';
-    const tradeDate = typeof row[iDate] === 'string' ? formatYyyymmddToIso(row[iDate]) : '';
-    const open = Number(row[iOpen]);
-    const high = Number(row[iHigh]);
-    const low = Number(row[iLow]);
-    const close = Number(row[iClose]);
-    const preClose = Number(row[iPre]);
-    const pctChg = Number(row[iPct]);
-    const volumeLots = Number(row[iVol]); // Tushare daily.vol is in 手 (100 shares)
-    const amountK = Number(row[iAmt]); // Tushare daily.amount is in 千元 (1,000 CNY)
-    if (!symbol || !tradeDate || !Number.isFinite(close) || close <= 0) continue;
-    const amountCny =
-      Number.isFinite(amountK) && amountK > 0
-        ? amountK * 1000
-        : Number.isFinite(volumeLots) && volumeLots > 0
-          ? close * volumeLots * 100
-          : 0;
-
-    out.push({
-      symbol,
-      tradeDate,
-      open: Number.isFinite(open) && open > 0 ? open : close,
-      high: Number.isFinite(high) && high > 0 ? high : close,
-      low: Number.isFinite(low) && low > 0 ? low : close,
-      close,
-      preClose: Number.isFinite(preClose) && preClose > 0 ? preClose : open || close,
-      pctChg: Number.isFinite(pctChg) ? pctChg : 0,
-      volumeLots: Number.isFinite(volumeLots) ? volumeLots : 0,
-      amountCny,
-    });
-  }
-  return out;
-}
-
-function parseTushareDailyBasicTable(raw: TushareTableResponse): Record<string, MarketDailyBasicRow> {
-  const fields = raw.data?.fields ?? [];
-  const items = raw.data?.items ?? [];
-  const out: Record<string, MarketDailyBasicRow> = {};
-  if (fields.length === 0 || items.length === 0) return out;
-  const idx = (name: string) => fields.indexOf(name);
-  const iCode = idx('ts_code');
-  const iDate = idx('trade_date');
-  const iTr = idx('turnover_rate_f') >= 0 ? idx('turnover_rate_f') : idx('turnover_rate');
-  const iVr = idx('volume_ratio');
-  const iPe = idx('pe_ttm');
-  const iCirc = idx('circ_mv');
-  const iTotal = idx('total_mv');
-
-  const toNum = (v: unknown): number | null => {
-    if (v === null || v === undefined || v === '') return null;
-    const n = Number(v);
-    return Number.isFinite(n) ? n : null;
-  };
-
-  for (const row of items) {
-    const symbol = typeof row[iCode] === 'string' ? row[iCode].trim() : '';
-    const tradeDate = typeof row[iDate] === 'string' ? formatYyyymmddToIso(row[iDate]) : '';
-    if (!symbol || !tradeDate) continue;
-    const circWan = iCirc >= 0 ? toNum(row[iCirc]) : null;
-    const totalWan = iTotal >= 0 ? toNum(row[iTotal]) : null;
-    out[symbol] = {
-      symbol,
-      tradeDate,
-      turnoverRatePct: iTr >= 0 ? toNum(row[iTr]) : null,
-      volumeRatio: iVr >= 0 ? toNum(row[iVr]) : null,
-      peTtm: iPe >= 0 ? toNum(row[iPe]) : null,
-      circMvCny: circWan !== null ? circWan * 10_000 : null,
-      totalMvCny: totalWan !== null ? totalWan * 10_000 : null,
-    };
-  }
-  return out;
-}
-
-function parseTushareTopListTable(raw: TushareTableResponse): Record<string, TopListSummaryRow> {
-  const fields = raw.data?.fields ?? [];
-  const items = raw.data?.items ?? [];
+function parseTushareTopListTable(raw: TushareTableResponse, tradeDate: string): Record<string, TopListSummaryRow> {
+  const data = raw.data;
+  if (!data?.items.length || data.has_more) return {};
+  const code = data.fields.indexOf('ts_code');
+  const date = data.fields.indexOf('trade_date');
+  const net = data.fields.indexOf('net_amount');
+  const reason = data.fields.indexOf('reason');
   const out: Record<string, TopListSummaryRow> = {};
-  if (fields.length === 0 || items.length === 0) return out;
-  const iCode = fields.indexOf('ts_code');
-  const iNet = fields.indexOf('net_amount');
-  const iReason = fields.indexOf('reason');
-  for (const row of items) {
-    const symbol = typeof row[iCode] === 'string' ? row[iCode].trim() : '';
-    if (!symbol) continue;
-    const netRaw = iNet >= 0 ? Number(row[iNet]) : NaN;
-    const prev = out[symbol];
-    const netCny = Number.isFinite(netRaw) ? netRaw : null;
-    if (!prev) {
-      out[symbol] = {
-        symbol,
-        netAmountCny: netCny,
-        reason: iReason >= 0 && typeof row[iReason] === 'string' ? row[iReason] : '龙虎榜上榜',
-      };
-    } else if (netCny !== null) {
-      prev.netAmountCny = (prev.netAmountCny ?? 0) + netCny;
-    }
+  for (const row of data.items) {
+    const symbol = String(row[code]).trim();
+    const netAmountCny = numeric(row[net]);
+    if (!/^\d{6}\.(SH|SZ|BJ)$/.test(symbol) || formatYyyymmddToIso(String(row[date])) !== tradeDate ||
+        netAmountCny === null) return {};
+    // A stock may appear under multiple listing reasons. Do not sum overlapping trades.
+    if (out[symbol] && out[symbol].netAmountCny !== netAmountCny) out[symbol].netAmountCny = null;
+    else out[symbol] = { symbol, netAmountCny, reason: typeof row[reason] === 'string' ? row[reason] : '龙虎榜上榜' };
   }
   return out;
 }
 
-/**
- * Fetch live 7x24 public Chinese financial flash news from allowlisted HTTPS endpoints
- * (Eastmoney 7x24 + Sina 7x24). Never fabricates news on failure.
- */
-export async function fetchPublic7x24NewsFlashes(
-  fetchImpl: typeof fetch = fetch,
-): Promise<MarketNewsFlashItem[]> {
-  const emUrl = assertSafePublicNewsUrl(EASTMONEY_FASTNEWS_URL).toString();
-  const sinaUrl = assertSafePublicNewsUrl(SINA_7X24_URL).toString();
-
-  const fetchJson = async (url: string): Promise<unknown | null> => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5500);
-    try {
-      const res = await fetchImpl(url, {
-        signal: controller.signal,
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) InvestmentOS/0.9',
-          Accept: 'application/json',
-        },
-      });
-      if (!res.ok) return null;
-      return (await res.json()) as unknown;
-    } catch {
-      return null;
-    } finally {
-      clearTimeout(timer);
-    }
-  };
-
-  const [emJson, sinaJson] = await Promise.all([fetchJson(emUrl), fetchJson(sinaUrl)]);
-  const emItems = emJson ? parseEastmoneyFastNews(emJson) : [];
-  const sinaItems = sinaJson ? parseSina7x24Feed(sinaJson) : [];
-  return mergeAndDedupeNewsFlashes([emItems, sinaItems], 32);
-}
-
-function buildInstrumentMetaMap(store: InvestmentStore): Record<string, InstrumentShortTermMeta> {
-  const rows = store.listAllInstrumentShortTermMeta();
-  const map: Record<string, InstrumentShortTermMeta> = {};
-  for (const r of rows) {
-    map[r.symbol] = r;
+function cachedRadar(store: InvestmentStore, focusSymbol?: string) {
+  const cached = store.getLatestShortTermRadarSnapshot();
+  if (cached && isHistoricalDate(cached.tradeDate) && cached.sentiment.universeCount > 0) {
+    return readMarketStatus(store, RADAR, cached);
   }
-  return map;
-}
-
-function buildLocalFallbackSnapshot(
-  store: InvestmentStore,
-  newsFlashes: MarketNewsFlashItem[],
-  focusSymbol?: string,
-): ShortTermRadarSnapshot {
-  const cachedBars = store.listRecentCachedDailyBarsForRadar(6);
-  const bySymbol = new Map<string, typeof cachedBars>();
-  for (const b of cachedBars) {
-    const arr = bySymbol.get(b.symbol) ?? [];
-    arr.push(b);
-    bySymbol.set(b.symbol, arr);
-  }
-
-  const marketDailyByDate: Record<string, MarketDailyRow[]> = {};
-  const dateSet = new Set<string>();
-  for (const [sym, arr] of bySymbol.entries()) {
-    for (let i = 0; i < arr.length; i += 1) {
-      const cur = arr[i];
-      const prevClose = i > 0 ? arr[i - 1].close : cur.open;
-      const pctChg = prevClose > 0 ? ((cur.close - prevClose) / prevClose) * 100 : 0;
-      const list = marketDailyByDate[cur.tradeDate] ?? [];
-      list.push({
-        symbol: sym,
-        tradeDate: cur.tradeDate,
-        open: cur.open,
-        high: cur.high,
-        low: cur.low,
-        close: cur.close,
-        preClose: prevClose,
-        pctChg,
-        volumeLots: cur.volumeLots,
-        amountCny: cur.close * cur.volumeLots * 100,
-      });
-      marketDailyByDate[cur.tradeDate] = list;
-      dateSet.add(cur.tradeDate);
-    }
-  }
-
-  const sortedDates = Array.from(dateSet).sort().slice(-5);
-  const latestDate = sortedDates[sortedDates.length - 1] ?? '';
-  const basicMapRaw = store.listAllCachedDailyBasicMap();
-  const dailyBasicMap: Record<string, MarketDailyBasicRow> = {};
-  for (const [sym, m] of Object.entries(basicMapRaw)) {
-    dailyBasicMap[sym] = {
-      symbol: sym,
-      tradeDate: m.tradeDate,
-      turnoverRatePct: m.turnoverRatePct,
-      volumeRatio: m.volumeRatio,
-      peTtm: m.peTtm,
-      circMvCny: m.circMvCny,
-      totalMvCny: m.totalMvCny,
-    };
-  }
-
-  return computeShortTermLeaderRadar({
-    snapshotId: `radar-local-${Date.now()}`,
-    tradeDate: latestDate,
-    recentTradeDates: sortedDates,
-    dataScope: 'LOCAL_CACHE_PARTIAL',
-    topListAvailable: false,
-    marketDailyByDate,
-    dailyBasicMap,
-    instrumentMetaMap: buildInstrumentMetaMap(store),
-    newsFlashes,
-    focusSymbol,
+  const empty = computeShortTermLeaderRadar({
+    snapshotId: 'radar-unavailable', tradeDate: 'UNAVAILABLE', recentTradeDates: [], syncedAt: '',
+    dataScope: 'LOCAL_CACHE_PARTIAL', marketDailyByDate: {}, dailyBasicMap: {}, instrumentMetaMap: {},
+    topListAvailable: false, newsFlashes: [], focusSymbol,
   });
+  empty.coverageNote = '无有效 Tushare 收盘截面。';
+  empty.sentiment.positionPosture = '尚无有效行情，无法计算情绪周期。';
+  return readMarketStatus(store, RADAR, empty);
 }
 
-/**
- * Sync real full-market A-share 5-day OHLCV (`daily` by trade_date), latest `daily_basic`,
- * optional `top_list`, and live 7x24 flash news (Eastmoney + Sina), then compute and persist
- * the ShortTermRadarSnapshot into SQLite.
- */
 export async function syncFullMarketShortTermRadar(
   store: InvestmentStore,
   rawFocusSymbol?: string,
-  options?: { fetchImpl?: typeof fetch },
-): Promise<ShortTermRadarSnapshot> {
+  options?: { client?: TushareProxyClient },
+): Promise<WithMarketStatus<ShortTermRadarSnapshot>> {
   const focusSymbol = rawFocusSymbol
     ? parseAShareSymbol(normalizeAShareSymbolInput(rawFocusSymbol)).symbol
     : undefined;
-  const newsPromise = fetchPublic7x24NewsFlashes(options?.fetchImpl ?? fetch);
-  const client = getTushareClient();
-
-  if (!client.isConfigured()) {
-    const newsFlashes = await newsPromise;
-    const fallback = buildLocalFallbackSnapshot(store, newsFlashes, focusSymbol);
-    if (fallback.sentiment.universeCount > 0) {
-      store.saveShortTermRadarSnapshot(fallback);
-    }
-    return fallback;
-  }
-
   try {
-    // 1. Discover exact 5 latest finalized EOD trade_dates via 1 lightweight probe
-    const probeRes = await client.callApi(
-      'daily',
-      { ts_code: '000001.SZ', limit: 6 },
-      'ts_code,trade_date',
-      { maxRetries: 1, retryDelayMs: 1000, timeoutMs: 10_000 },
-    );
-    const rawTradeDates = (probeRes.table.data?.items ?? [])
-      .map((r) => String(r[1] ?? '').trim())
-      .filter((d) => /^\d{8}$/.test(d))
-      .slice(0, 5)
-      .reverse(); // chronological oldest -> newest
-
-    if (rawTradeDates.length === 0) {
-      const newsFlashes = await newsPromise;
-      return buildLocalFallbackSnapshot(store, newsFlashes, focusSymbol);
-    }
-
-    const latestYyyymmdd = rawTradeDates[rawTradeDates.length - 1];
-
-    // 2. Fetch full-market daily for last 5 trading dates + latest daily_basic + optional top_list
-    // Sequential batches of 2-3 to be gentle on proxy rate limit while completing fast (~3-5s)
-    const dailyResponses = await Promise.all(
-      rawTradeDates.map((td) =>
-        client.callApi(
-          'daily',
-          { trade_date: td },
-          'ts_code,trade_date,open,high,low,close,pre_close,pct_chg,vol,amount',
-          { maxRetries: 1, retryDelayMs: 1500, timeoutMs: 15_000 },
-        ),
-      ),
-    );
-
-    const basicResPromise = client
-      .callApi(
-        'daily_basic',
-        { trade_date: latestYyyymmdd },
-        'ts_code,trade_date,turnover_rate_f,volume_ratio,pe_ttm,circ_mv,total_mv',
-        { maxRetries: 1, retryDelayMs: 1500, timeoutMs: 15_000 },
-      )
-      .catch(() => null);
-
-    const topListResPromise = client
-      .callApi(
-        'top_list',
-        { trade_date: latestYyyymmdd },
-        'ts_code,net_amount,reason',
-        { maxRetries: 0, retryDelayMs: 500, timeoutMs: 10_000 },
-      )
-      .catch(() => null);
-
-    const [basicRes, topListRes, newsFlashes] = await Promise.all([
-      basicResPromise,
-      topListResPromise,
-      newsPromise,
-    ]);
-
-    const marketDailyByDate: Record<string, MarketDailyRow[]> = {};
-    const recentIsoDates: string[] = [];
-    for (let i = 0; i < rawTradeDates.length; i += 1) {
-      const isoDate = formatYyyymmddToIso(rawTradeDates[i]);
-      const rows = parseTushareDailyTableByDate(dailyResponses[i].table);
-      if (rows.length > 0) {
-        marketDailyByDate[isoDate] = rows;
-        recentIsoDates.push(isoDate);
-      }
-    }
-
-    const dailyBasicMap = basicRes ? parseTushareDailyBasicTable(basicRes.table) : {};
-    const topListMap = topListRes ? parseTushareTopListTable(topListRes.table) : {};
-    const topListAvailable = Object.keys(topListMap).length > 0;
-    const latestIso = recentIsoDates[recentIsoDates.length - 1] ?? formatYyyymmddToIso(latestYyyymmdd);
-
-    const snapshot = computeShortTermLeaderRadar({
-      snapshotId: `radar-${latestIso}-${Date.now()}`,
-      tradeDate: latestIso,
-      recentTradeDates: recentIsoDates,
-      dataScope: 'FULL_MARKET_TUSHARE',
-      topListAvailable,
-      marketDailyByDate,
-      dailyBasicMap,
-      instrumentMetaMap: buildInstrumentMetaMap(store),
-      topListMap,
-      newsFlashes,
-      focusSymbol,
+    const client = requireMarketClient(options?.client);
+    const { issues, metrics: _metrics, ...window } = await readMarketWindow(store, client);
+    const tradeDate = window.tradeDate;
+    const topListMap = await client.callApi('top_list', { trade_date: tradeDate.replaceAll('-', '') },
+      'ts_code,trade_date,net_amount,reason', { timeoutMs: 10_000 })
+      .then(r => parseTushareTopListTable(r.table, tradeDate)).catch(() => ({}));
+    const topListAvailable = Object.values<TopListSummaryRow>(topListMap).some(item => item.netAmountCny !== null);
+    if (!topListAvailable) issues.push('top_list 不可用或无有效记录');
+    const radar = computeShortTermLeaderRadar({
+      ...window, snapshotId: `radar-${tradeDate}-${Date.now()}`, dataScope: 'FULL_MARKET_TUSHARE',
+      topListMap, topListAvailable, newsFlashes: [], focusSymbol,
     });
-
+    radar.coverageNote = `Tushare daily · 截至 ${tradeDate} 的 5 日收盘，覆盖 ${radar.sentiment.universeCount} 只 A 股。` +
+      '快讯 UNAVAILABLE，未接入授权快讯，本次计算仅使用行情与可用的龙虎榜。';
+    const snapshot = withMarketStatus(radar, issues);
+    const previous = store.getLatestShortTermRadarSnapshot();
+    if (previous && isHistoricalDate(previous.tradeDate) && (previous.tradeDate > tradeDate ||
+        (previous.tradeDate === tradeDate && issues.length &&
+          ((previous.topListAvailable && !topListAvailable) || (previous as Partial<typeof snapshot>).dataStatus === 'EOD')))) {
+      throw new MarketDataError(`拒绝覆盖较完整截面 ${issues.join('；')}`);
+    }
     store.saveShortTermRadarSnapshot(snapshot);
-    store.recordQualityEvent(
-      'short-term-radar',
-      'ALL_A_SHARE',
-      'OK',
-      200,
-      0,
-      `全市场短线雷达同步完成（${latestIso}，覆盖 ${snapshot.sentiment.universeCount} 只 A 股，${newsFlashes.length} 条 7×24 快讯）`,
-    );
+    store.recordQualityEvent(RADAR, 'ALL_A_SHARE', issues.length ? 'FAILOVER' : 'OK', 200, 0, snapshot.coverageNote);
     return snapshot;
   } catch (err) {
-    const newsFlashes = await newsPromise;
-    store.recordQualityEvent(
-      'short-term-radar',
-      'ALL_A_SHARE',
-      'ERROR',
-      null,
-      0,
-      err instanceof Error ? err.message : '全市场短线雷达同步异常，回退本地缓存样本',
-    );
-    const cached = store.getLatestShortTermRadarSnapshot();
-    if (cached) {
-      return {
-        ...cached,
-        newsFlashes: newsFlashes.length > 0 ? newsFlashes : cached.newsFlashes,
-      };
-    }
-    return buildLocalFallbackSnapshot(store, newsFlashes, focusSymbol);
+    const reason = err instanceof MarketDataError ? err.message : 'Tushare 雷达截面处理或保存失败';
+    store.recordQualityEvent(RADAR, 'ALL_A_SHARE', 'ERROR', null, 0, reason);
+    return getShortTermRadarView(store, focusSymbol).snapshot;
   }
 }
 
@@ -436,17 +121,17 @@ export function getShortTermRadarView(
   store: InvestmentStore,
   rawFocusSymbol?: string,
 ): {
-  snapshot: ShortTermRadarSnapshot;
+  snapshot: WithMarketStatus<ShortTermRadarSnapshot>;
   forecasts: ShortTermAiForecastRecord[];
 } {
   const focusSymbol = rawFocusSymbol
     ? parseAShareSymbol(normalizeAShareSymbolInput(rawFocusSymbol)).symbol
     : undefined;
-  const persisted = store.getLatestShortTermRadarSnapshot();
-  const snapshot = persisted ?? buildLocalFallbackSnapshot(store, [], focusSymbol);
+  const snapshot = cachedRadar(store, focusSymbol);
 
   // If user switched active symbol after snapshot was saved, check if it's in the snapshot pools or local meta
   if (focusSymbol && snapshot.focusStockDiagnosis?.symbol !== focusSymbol) {
+    snapshot.focusStockDiagnosis = null;
     const matched =
       snapshot.leaders.find((x) => x.symbol === focusSymbol) ??
       snapshot.preBreakoutCandidates.find((x) => x.symbol === focusSymbol) ??
@@ -714,7 +399,7 @@ export async function runDeepSeekShortTermForecast(
       stepIndex: 0,
       toolName: 'short_term_forecast_guard',
       allowed: false,
-      argsJson: JSON.stringify({ focusSymbol, preview: focusQuestion.slice(0, 120) }),
+      argsJson: JSON.stringify({ focusSymbol }),
       resultSummary: 'BLOCKED_PROMPT_INJECTION',
       blockedReason: `短线预判输入命中安全护栏（${inj.matchedSignals.join(', ')}），已拦截`,
       durationMs: 1,
@@ -747,6 +432,7 @@ export async function runDeepSeekShortTermForecast(
   // 2. Information Freshness & Anti-Hindsight Gate
   const freshStart = Date.now();
   const { snapshot } = getShortTermRadarView(store, focusSymbol);
+  if (snapshot.dataStatus === 'STALE' || snapshot.dataStatus === 'UNAVAILABLE') throw new Error(snapshot.coverageNote);
   const focusFactor = getMidShortFactorAnalysis(store, focusSymbol);
   const rawAnnouncements = store.listIntelligenceEvents({ symbol: focusSymbol, limit: 12 }).map((e) => ({
     id: e.eventId,
@@ -809,6 +495,7 @@ export async function runDeepSeekShortTermForecast(
   const compactRadarContext = {
     tradeDate: snapshot.tradeDate,
     dataScope: snapshot.dataScope,
+    coverageNote: snapshot.coverageNote,
     topListAvailable: snapshot.topListAvailable,
     freshnessAudit: {
       includedFreshNewsCount: freshNews.length,
@@ -931,7 +618,6 @@ export async function runDeepSeekShortTermForecast(
     newsEnvelope,
   ].join('\n\n');
 
-  const isReasoner = activeModel === 'deepseek-reasoner';
   const reqBody: Record<string, unknown> = {
     model: activeModel,
     messages: [
@@ -939,10 +625,8 @@ export async function runDeepSeekShortTermForecast(
       { role: 'user', content: userPayload },
     ],
   };
-  if (!isReasoner) {
-    reqBody.temperature = 0.25;
-    reqBody.response_format = { type: 'json_object' };
-  }
+  reqBody.temperature = 0.25;
+  reqBody.response_format = { type: 'json_object' };
 
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   if (options?.onProgress) {

@@ -1,422 +1,204 @@
-/**
- * @license
- * SPDX-License-Identifier: Apache-2.0
- */
-
-import { useEffect, useState } from 'react';
-import {
-  Activity,
-  Briefcase,
-  CandlestickChart,
-  FileSearch,
-  Layers,
-  LayoutDashboard,
-  Moon,
-  ShieldCheck,
-  Sun,
-  TrendingUp,
-} from 'lucide-react';
-import { IntelligenceHubPanel, type HubSubTab } from './components/IntelligenceHubPanel';
-import { MarketProbePanel } from './components/MarketProbePanel';
-import { MarketSectorPanel, type MarketSectorSubTab } from './components/MarketSectorPanel';
-import { MarketTerminalPanel } from './components/MarketTerminalPanel';
-import { OverviewPanel, type SystemStatusPayload } from './components/OverviewPanel';
-import { PortfolioLedgerPanel } from './components/PortfolioLedgerPanel';
-import { QuantValuationPanel } from './components/QuantValuationPanel';
-import { RiskSandboxPanel } from './components/RiskSandboxPanel';
-import { StockSearchBar } from './components/StockSearchBar';
-import type { TerminalResearchContext } from './domain/types';
-
-export type WorkspaceTab =
-  | 'overview'
-  | 'terminal'
-  | 'market-structure'
-  | 'intelligence'
-  | 'quant'
-  | 'ledger'
-  | 'probe'
-  | 'risk-sandbox';
-
-const NAV_ITEMS: Array<{
-  id: WorkspaceTab;
-  label: string;
-  icon: typeof LayoutDashboard;
-}> = [
-  { id: 'overview', label: '资产与总览', icon: LayoutDashboard },
-  { id: 'terminal', label: '行情终端', icon: CandlestickChart },
-  { id: 'market-structure', label: '大盘与板块', icon: Layers },
-  { id: 'intelligence', label: 'DeepSeek 情报', icon: FileSearch },
-  { id: 'quant', label: '量化与估值', icon: TrendingUp },
-  { id: 'ledger', label: '组合账簿', icon: Briefcase },
-  { id: 'probe', label: '接口探测', icon: Activity },
-  { id: 'risk-sandbox', label: '事前风控与锁', icon: ShieldCheck },
-];
-
-export default function App() {
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>('overview');
-  const [terminalTarget, setTerminalTarget] = useState<{ symbol: string; nonce: number }>({
-    symbol: '600519.SH',
-    nonce: 0,
-  });
-  const [intelligenceTarget, setIntelligenceTarget] = useState<{
-    symbol: string;
-    subTab: HubSubTab | null;
-    sourceLabel: string | null;
-    context: TerminalResearchContext | null;
-    nonce: number;
-  }>({
-    symbol: '600036.SH',
-    subTab: null,
-    sourceLabel: null,
-    context: null,
-    nonce: 0,
-  });
-  const [marketSectorTarget, setMarketSectorTarget] = useState<{
-    subTab: MarketSectorSubTab | null;
-    sector: string | null;
-    nonce: number;
-  }>({
-    subTab: null,
-    sector: null,
-    nonce: 0,
-  });
-  const [quantTarget, setQuantTarget] = useState<{ symbol: string; nonce: number }>({
-    symbol: '600519.SH',
-    nonce: 0,
-  });
-  const [darkMode, setDarkMode] = useState(false);
-  const [systemStatus, setSystemStatus] = useState<SystemStatusPayload | null>(null);
-  const [statusLoading, setStatusLoading] = useState(true);
-  const [statusError, setStatusError] = useState<string | null>(null);
-
-  // Always reset scroll position cleanly on top-level workspace switches
-  useEffect(() => {
-    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
-  }, [activeTab]);
-
-  // Direct top-level tab click clears one-shot redirect nonces so sidebar navigation never replays stale jumps
-  const handleSelectWorkspaceTab = (tab: WorkspaceTab) => {
-    setIntelligenceTarget((prev) => (prev.nonce > 0 ? { ...prev, subTab: null, sourceLabel: null, context: null, nonce: 0 } : prev));
-    setMarketSectorTarget((prev) => (prev.nonce > 0 ? { ...prev, subTab: null, sector: null, nonce: 0 } : prev));
-    setActiveTab(tab);
-  };
-
-  const handleGlobalSelectStock = (symbol: string) => {
-    setTerminalTarget((prev) => ({ symbol, nonce: prev.nonce + 1 }));
-    setActiveTab('terminal');
-  };
-
-  const handleNavigateToIntelligence = (
-    ctxOrSymbol: string | TerminalResearchContext,
-    options?: { subTab?: HubSubTab; sourceLabel?: string },
-  ) => {
-    if (typeof ctxOrSymbol === 'string') {
-      setIntelligenceTarget((prev) => ({
-        symbol: ctxOrSymbol,
-        subTab: options?.subTab ?? 'factor-qa',
-        sourceLabel: options?.sourceLabel ?? '大盘与板块',
-        context: null,
-        nonce: prev.nonce + 1,
-      }));
-    } else {
-      setIntelligenceTarget((prev) => ({
-        symbol: ctxOrSymbol.symbol,
-        subTab: options?.subTab ?? 'harness',
-        sourceLabel: options?.sourceLabel ?? '行情终端',
-        context: ctxOrSymbol,
-        nonce: prev.nonce + 1,
-      }));
-    }
-    setActiveTab('intelligence');
-  };
-
-  const handleNavigateToMarketSector = (options?: {
-    subTab?: MarketSectorSubTab;
-    sector?: string;
-  }) => {
-    setMarketSectorTarget((prev) => ({
-      subTab: options?.subTab ?? (options?.sector ? 'sector-detail' : 'overview'),
-      sector: options?.sector ?? null,
-      nonce: prev.nonce + 1,
-    }));
-    setActiveTab('market-structure');
-  };
-
-  const handleNavigateToQuant = (symbol: string) => {
-    setQuantTarget((prev) => ({ symbol, nonce: prev.nonce + 1 }));
-    setActiveTab('quant');
-  };
-
-  useEffect(() => {
-    const root = document.documentElement;
-    if (darkMode) {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
-    }
-  }, [darkMode]);
-
-  const refreshSystemStatus = () => {
-    setStatusLoading(true);
-    fetch('/api/system/status')
-      .then(async (res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.json();
-      })
-      .then((data) => {
-        setSystemStatus(data as SystemStatusPayload);
-        setStatusError(null);
-      })
-      .catch((err) => {
-        setStatusError(err instanceof Error ? err.message : '无法连接服务端状态接口');
-      })
-      .finally(() => {
-        setStatusLoading(false);
-      });
-  };
-
-  useEffect(() => {
-    refreshSystemStatus();
-  }, []);
-
-  const currentNav = NAV_ITEMS.find((item) => item.id === activeTab) ?? NAV_ITEMS[0];
-
-  return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      <div className="flex min-h-screen">
-        {/* Desktop Sidebar (240px) */}
-        <aside className="hidden w-60 shrink-0 flex-col border-r border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 md:sticky md:top-0 md:flex md:h-screen">
-          <div className="flex h-14 items-center border-b border-slate-200 px-5 dark:border-slate-800">
-            <span className="font-display text-base font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap">
-              Investment OS
-            </span>
-          </div>
-
-          <nav aria-label="主工作区导航" className="flex-1 space-y-1 p-3">
-            {NAV_ITEMS.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => handleSelectWorkspaceTab(item.id)}
-                  className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm font-medium transition-colors whitespace-nowrap ${
-                    isActive
-                      ? 'bg-slate-900 text-white dark:bg-sky-600 dark:text-white'
-                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
-                  }`}
-                >
-                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
-          </nav>
-
-          <div className="border-t border-slate-200 p-4 text-xs dark:border-slate-800">
-            <div className="flex items-center justify-between font-medium text-slate-700 dark:text-slate-300">
-              <span>AI 引擎</span>
-              <span
-                className={`font-mono ${
-                  systemStatus?.deepseekConfigured
-                    ? 'text-emerald-700 dark:text-emerald-400'
-                    : 'text-amber-700 dark:text-amber-400'
-                }`}
-              >
-                {systemStatus?.deepseekConfigured ? systemStatus.deepseekModel : '待配置密钥'}
-              </span>
-            </div>
-            <div className="mt-1.5 text-slate-500 dark:text-slate-400">
-              {systemStatus?.killSwitch?.active
-                ? '全局急停锁：已激活'
-                : '实盘委托：只读复核模式'}
-            </div>
-          </div>
-        </aside>
-
-        {/* Main Shell */}
-        <div className="flex min-w-0 flex-1 flex-col">
-          {/* Top Bar */}
-          <header className="flex h-14 items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 dark:border-slate-800 dark:bg-slate-900 sm:px-6">
-            <div className="flex min-w-0 items-center gap-2 text-sm shrink-0">
-              <span className="font-display font-semibold text-slate-900 dark:text-slate-100 md:hidden whitespace-nowrap">
-                Investment OS
-              </span>
-              <span className="text-slate-400 md:hidden" aria-hidden="true">/</span>
-              <span className="truncate font-medium text-slate-700 dark:text-slate-200">
-                {currentNav.label}
-              </span>
-            </div>
-
-            <div className="hidden flex-1 max-w-md md:block">
-              <StockSearchBar
-                compact
-                clearOnSelect
-                ariaLabel="全局搜股直达行情终端"
-                placeholder="全局搜 A 股：代码 / 名称 / 拼音 (如 002415、茅台、byd)"
-                onSelectSymbol={handleGlobalSelectStock}
-              />
-            </div>
-
-            <div className="hidden items-center gap-2 text-xs text-slate-500 dark:text-slate-400 xl:flex shrink-0">
-              <span>{systemStatus?.marketSession?.phaseLabel ?? '中国 A 股'}</span>
-              <span aria-hidden="true">·</span>
-              <span>CNY</span>
-              <span aria-hidden="true">·</span>
-              <span>Asia/Shanghai</span>
-            </div>
-
-            <div className="flex items-center gap-3 shrink-0">
-              <button
-                type="button"
-                onClick={() => setDarkMode((prev) => !prev)}
-                aria-label={darkMode ? '切换为浅色主题' : '切换为深色主题'}
-                className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-              >
-                {darkMode ? (
-                  <>
-                    <Sun className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>浅色主题</span>
-                  </>
-                ) : (
-                  <>
-                    <Moon className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>深色主题</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </header>
-
-          {/* Mobile Search Bar */}
-          <div className="border-b border-slate-200 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-900 md:hidden">
-            <StockSearchBar
-              compact
-              clearOnSelect
-              ariaLabel="移动端全局搜股"
-              placeholder="搜代码 / 名称 / 拼音直达行情..."
-              onSelectSymbol={handleGlobalSelectStock}
-            />
-          </div>
-
-          {/* Mobile Tab Bar */}
-          <nav
-            aria-label="移动端工作区导航"
-            className="flex gap-1 overflow-x-auto border-b border-slate-200 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-900 md:hidden"
-          >
-            {NAV_ITEMS.map((item) => {
-              const isActive = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => handleSelectWorkspaceTab(item.id)}
-                  className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition-colors shrink-0 ${
-                    isActive
-                      ? 'bg-slate-900 text-white dark:bg-sky-600'
-                      : 'text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              );
-            })}
-          </nav>
-
-          {/* Main Content Viewport */}
-          <main className="mx-auto w-full max-w-[1380px] flex-1 p-4 sm:p-6 lg:p-8">
-            {activeTab === 'overview' && (
-              <OverviewPanel
-                systemStatus={systemStatus}
-                loading={statusLoading}
-                error={statusError}
-                onRefresh={refreshSystemStatus}
-                onNavigate={handleSelectWorkspaceTab}
-              />
-            )}
-            {activeTab === 'terminal' && (
-              <MarketTerminalPanel
-                darkMode={darkMode}
-                requestedSymbol={terminalTarget.symbol}
-                requestNonce={terminalTarget.nonce}
-                tushareConfigured={Boolean(systemStatus?.tushareConfigured)}
-                onSymbolChange={(sym) =>
-                  setTerminalTarget((prev) =>
-                    prev.symbol === sym ? prev : { ...prev, symbol: sym },
-                  )
-                }
-                onNavigateToIntelligence={(ctx) =>
-                  handleNavigateToIntelligence(ctx, { subTab: 'harness', sourceLabel: '行情终端' })
-                }
-                onNavigateToStockForecast={(sym) =>
-                  handleNavigateToIntelligence(sym, {
-                    subTab: 'stock-forecast',
-                    sourceLabel: '行情终端前瞻舱',
-                  })
-                }
-                onNavigateToMarketSector={(sector) =>
-                  handleNavigateToMarketSector({
-                    subTab: sector ? 'sector-detail' : 'overview',
-                    sector,
-                  })
-                }
-                onNavigateToQuant={handleNavigateToQuant}
-                sessionLabel={
-                  systemStatus?.marketSession
-                    ? `${systemStatus.marketSession.shanghaiDate} ${systemStatus.marketSession.phaseLabel}`
-                    : undefined
-                }
-              />
-            )}
-            {activeTab === 'market-structure' && (
-              <MarketSectorPanel
-                deepseekConfigured={Boolean(systemStatus?.deepseekConfigured)}
-                deepseekModel={systemStatus?.deepseekModel ?? 'deepseek-chat'}
-                requestedSubTab={marketSectorTarget.subTab}
-                requestedSector={marketSectorTarget.sector}
-                requestNonce={marketSectorTarget.nonce}
-                onNavigateToTerminal={handleGlobalSelectStock}
-                onNavigateToIntelligence={(sym, subTab) =>
-                  handleNavigateToIntelligence(sym, {
-                    subTab: subTab ?? 'stock-forecast',
-                    sourceLabel: '大盘与板块',
-                  })
-                }
-              />
-            )}
-            {activeTab === 'intelligence' && (
-              <IntelligenceHubPanel
-                requestedSymbol={intelligenceTarget.symbol}
-                requestedSubTab={intelligenceTarget.subTab}
-                requestedSourceLabel={intelligenceTarget.sourceLabel}
-                requestedContext={intelligenceTarget.context}
-                requestNonce={intelligenceTarget.nonce}
-                onNavigateToTerminal={handleGlobalSelectStock}
-              />
-            )}
-            {activeTab === 'quant' && (
-              <QuantValuationPanel
-                requestedSymbol={quantTarget.symbol}
-                requestNonce={quantTarget.nonce}
-                onNavigateToTerminal={handleGlobalSelectStock}
-                onNavigateToIntelligence={(sym) =>
-                  handleNavigateToIntelligence(sym, {
-                    subTab: 'stock-forecast',
-                    sourceLabel: '量化与估值',
-                  })
-                }
-                onNavigateToMarketSector={() =>
-                  handleNavigateToMarketSector({ subTab: 'overview' })
-                }
-              />
-            )}
-            {activeTab === 'ledger' && <PortfolioLedgerPanel />}
-            {activeTab === 'probe' && <MarketProbePanel />}
-            {activeTab === 'risk-sandbox' && <RiskSandboxPanel />}
-          </main>
-        </div>
-      </div>
-    </div>
-  );
+import {Component,type ReactNode,lazy,Suspense,useState,useRef,useEffect,useLayoutEffect,useCallback} from 'react';
+import {LayoutDashboard,CandlestickChart,Radio,ScanSearch,ChartSpline,BriefcaseBusiness,History,Settings2,Star,LockKeyhole} from 'lucide-react';
+import {MarketFeedProvider,useAfterClose} from './components/MarketFeedStatus';
+import {WorkstationShell} from './components/WorkstationShell';
+import type {assessWindow} from './core/marketReading';
+import {ResearchDock} from './components/ResearchDock';
+import {MarketBoard,type Go} from './components/MarketBoard';
+import {StockSearchBar} from './components/StockSearchBar';
+import type {SystemStatusPayload} from './components/OverviewPanel';
+import type {MarketSectorSubTab} from './components/MarketSectorPanel';
+import type {HubSubTab} from './components/IntelligenceHubPanel';
+import type {MarketSectorStructureSnapshot,WatchlistInstrument,IntelligenceEvent} from './domain/types';
+import {parseWorkspace,workspaceURL,updateWorkspace,type Space,type WorkspaceContext} from './core/workspace';
+const StockImpactPanel=lazy(()=>import('./components/StockImpact').then(m=>({default:m.StockImpactPanel})));
+const IntelligenceRadar=lazy(()=>import('./components/IntelligenceRadar').then(m=>({default:m.IntelligenceRadar})));
+const EventResearch=lazy(()=>import('./components/EventResearch').then(m=>({default:m.EventResearch})));
+const Discovery=lazy(()=>import('./components/Discovery').then(m=>({default:m.Discovery})));
+const Forecast=lazy(()=>import('./components/ForecastLedger').then(m=>({default:m.ForecastLedger})));
+const Terminal=lazy(()=>import('./components/MarketTerminalPanel').then(m=>({default:m.MarketTerminalPanel})));
+const Strategy=lazy(()=>import('./components/MarketSectorPanel').then(m=>({default:m.MarketSectorPanel})));
+const Intel=lazy(()=>import('./components/IntelligenceHubPanel').then(m=>({default:m.IntelligenceHubPanel})));
+const Quant=lazy(()=>import('./components/QuantValuationPanel').then(m=>({default:m.QuantValuationPanel})));
+const Portfolio=lazy(()=>import('./components/PortfolioLedgerPanel').then(m=>({default:m.PortfolioLedgerPanel})));
+const Probe=lazy(()=>import('./components/MarketProbePanel').then(m=>({default:m.MarketProbePanel})));
+const Risk=lazy(()=>import('./components/RiskSandboxPanel').then(m=>({default:m.RiskSandboxPanel})));
+export type WorkspaceTab='overview'|'terminal'|'market-structure'|'intelligence'|'quant'|'ledger'|'probe'|'risk-sandbox';
+const spaces=[
+  {id:'market',label:'市场指挥台',icon:LayoutDashboard},
+  {id:'terminal',label:'行情终端',icon:CandlestickChart},
+  {id:'intel',label:'前瞻情报',icon:Radio},
+  {id:'strategy',label:'机会策略',icon:ScanSearch},
+  {id:'quant',label:'量化建模',icon:ChartSpline},
+  {id:'ledger',label:'组合管理',icon:BriefcaseBusiness},
+  {id:'review',label:'预测复盘',icon:History},
+  {id:'settings',label:'系统设置',icon:Settings2}
+] as const;
+async function json(path:string,init?:RequestInit){
+  const res=await fetch('/api/'+path,init);
+  if(!res.ok)throw Error('请求失败 HTTP '+res.status);
+  return res.json();
+}
+const ForecastReview=lazy(()=>import('./components/ForecastReview').then(m=>({default:m.ForecastReview})));
+class WorkspaceBoundary extends Component<{children: ReactNode}> {
+  state={failed:false};
+  static getDerivedStateFromError(){return {failed:true}}
+  render(){
+    if(!this.state.failed)return this.props.children;
+    return <div className="v4-inset"><section className="v4-slab" role="alert"><h1>工作区载入失败</h1>
+      <p>请检查本机服务和网络连接，当前研究位置已保留。</p>
+      <button className="v4-cta" onClick={()=>location.reload()}>重新载入</button></section></div>;
+  }
+}
+function useWorkspace(){
+  const [ctx,setCtx]=useState(()=>parseWorkspace(location.search||localStorage.getItem('v4.workspace')||''));
+  const current=useRef(ctx),scroll=useRef(new Map<string,number>()),restore=useRef(0);
+  const remember=()=>scroll.current.set(workspaceURL(current.current),document.querySelector('.v4-main')?.scrollTop??0);
+  const go:Go=useCallback((patch,replace=false)=>{
+    const next=updateWorkspace(current.current,patch);
+    const url=workspaceURL(next);
+    if(url===workspaceURL(current.current))return;
+    remember();
+    restore.current=next.space===current.current.space?document.querySelector('.v4-main')?.scrollTop??0:scroll.current.get(url)??0;
+    history[replace?'replaceState':'pushState'](null,'',url);
+    current.current=next;setCtx(next);
+  },[]);
+  useLayoutEffect(()=>{
+    const url=workspaceURL(ctx);
+    localStorage.setItem('v4.workspace',url);
+    if(location.search!==url)history.replaceState(null,'',url);
+    document.querySelector('.v4-main')?.scrollTo(0,restore.current);
+  },[ctx]);
+  useEffect(()=>{
+    const pop=()=>{remember();const next=parseWorkspace(location.search);
+      restore.current=scroll.current.get(workspaceURL(next))??0;current.current=next;setCtx(next)};
+    addEventListener('popstate',pop);return ()=>removeEventListener('popstate',pop);
+  },[]);
+  return {ctx,go};
+}
+export default function App(){
+  return <MarketFeedProvider><Workspace/></MarketFeedProvider>;
+}
+function Workspace(){
+  const {ctx,go}=useWorkspace();
+  const [light,setLight]=useState(localStorage.getItem('v4.theme')==='light');
+  const [reverse,setReverse]=useState(localStorage.getItem('v4.reverse')==='1');
+  const [ai,setAI]=useState(false),[prompt,setPrompt]=useState<{key:string;text:string;chart?:import('./domain/types').ChartInput}>();
+  const [status,setStatus]=useState<SystemStatusPayload>();
+  const [snapshot,setSnapshot]=useState<MarketSectorStructureSnapshot>();
+  const [events,setEvents]=useState<IntelligenceEvent[]|null>([]);
+  const [watch,setWatch]=useState<WatchlistInstrument[]>([]);
+  const [busy,setBusy]=useState(true),[error,setError]=useState(''),[notice,setNotice]=useState('');
+  const [stamp,setStamp]=useState<{key:string;at:string}>();
+  const {symbol,space,sector,timeframe,adjustment,range,view,portfolio}=ctx;
+  const watchIds=watch.map(w=>w.symbol),watched=watchIds.includes(symbol), configured=!!status?.deepseekConfigured;
+  const minute=space==='terminal' && /^m-(intraday|1|5|15|30|60)$/.test(view)?view.slice(2):'';
+  const timeKey=[symbol,timeframe,adjustment,range?.from,range?.to,portfolio].join('|');
+  const [transfer,setTransfer]=useState<{id:string;key:string;analysis:ReturnType<typeof assessWindow>}>();
+  const refreshStatus=()=>json('system/status').then(setStatus).catch(()=>setStatus(undefined));
+  const loadWatch=()=>json('terminal/instruments?watchlistOnly=1').then(d=>setWatch(d.instruments)).catch(()=>setNotice('自选读取失败'));
+  const toggling=useRef(new Set<string>());
+  async function toggle(id:string){
+    if(toggling.current.has(id))return;
+    toggling.current.add(id);
+    try{
+      const active=watchIds.includes(id);
+      await json('terminal/watchlist',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({symbol:id,inWatchlist:!active})});
+      await loadWatch();setNotice(id+(active?' 已移出自选':' 已加入自选'));
+    }catch{setNotice('未能保存自选，请检查服务连接')}finally{toggling.current.delete(id)}
+  }
+  async function load(sync=false){
+    setBusy(true);setError('');
+    try{
+      const next=await json('market-structure/'+(sync?'sync':'snapshot'),sync?{method:'POST'}:undefined);
+      if(sync && (next.snapshot.snapshotId===snapshot?.snapshotId || next.snapshot.dataScope!=='FULL_MARKET_TUSHARE')){
+        setError('同步未取得新的完整行情，保留上次快照。请检查数据源与授权。');
+        return;
+      }
+      setSnapshot(next.snapshot);
+    }catch{setError('无法连接市场数据服务，已载入的数据仅供历史查阅。')}
+    finally{setBusy(false)}
+  }
+  useLayoutEffect(()=>{
+    document.documentElement.classList.toggle('dark',!light);
+    localStorage.setItem('v4.theme',light?'light':'dark');localStorage.setItem('v4.reverse',reverse?'1':'0');
+  },[light,reverse]);
+  useAfterClose(snapshot?.tradeDate,busy,()=>{void load();void loadWatch();void refreshStatus()});
+  useEffect(()=>{void load();void loadWatch();const timer=setInterval(refreshStatus,60000);return ()=>clearInterval(timer)},[]);
+  useEffect(()=>{void refreshStatus();if(space==='market'){
+    json('intelligence/events').then(d=>setEvents(d.events)).catch(()=>setEvents(null));
+  }},[space]);
+  useEffect(()=>{const handle=setTimeout(()=>setNotice(''),3000);return ()=>clearTimeout(handle)},[notice]);
+  const terminal=(id:string)=>go({space:'terminal',symbol:id,sector:id===symbol?sector:''});
+  const intel=(id:string,tab:HubSubTab='stock-forecast')=>go({space:'intel',symbol:id,view:tab});
+  const select=(id:string)=>go({symbol:id,sector:''});
+  const eventId=space==='intel'&&/^event-[a-f0-9]{64}$/.test(view)?view.slice(6):'';
+  const inspectEvent=(hash:string)=>go({space:'intel',view:'event-'+hash});
+  const tabs=(items:string[][])=><div className="v4-tabs">{items.map(([id,name])=>
+    <button key={id} aria-pressed={(space==='intel'&&ctx.disclosure?'sources':eventId?'':view)===id} onClick={()=>go({view:id,disclosure:undefined})}>{name}</button>)}</div>;
+  const deep=(text:string,chart?:import('./domain/types').ChartInput)=>{setAI(false);setPrompt({key:timeKey,text,chart});intel(symbol,'harness')};
+  const hubViews=['short-term','stock-forecast','events','skills','factor-qa','harness','security'];
+  const hub=<Intel key={timeKey} onTab={tab=>intel(symbol,tab)} portfolioId={portfolio} chart={view==='harness'&&prompt?.key===timeKey?prompt.chart:undefined} requestedSymbol={symbol} requestedSubTab={hubViews.includes(view)?view as HubSubTab:'events'}
+    forecast={ctx.forecast} onForecast={forecast=>go({forecast},true)}
+    requestedContext={view==='harness'&&prompt?.key===timeKey?prompt.text:null} onSelection={select} onNavigateToTerminal={terminal}/>;
+  const strategyView=['market-movers','ai-diagnosis','sector-detail','themes','backtest'].includes(view)?view as MarketSectorSubTab:'overview';
+  return <WorkstationShell active={space} spaces={spaces} onNavigate={id=>go({space:id as Space,view:''})}
+    light={light} reverse={reverse} onTheme={()=>setLight(!light)} onReverse={()=>setReverse(!reverse)}
+    search={<StockSearchBar compact clearOnSelect placeholder="搜索股票代码、名称或拼音" ariaLabel="全市场搜股" onWatchlistChanged={loadWatch} onSelectSymbol={(id,v)=>go({space:'terminal',symbol:id,sector:v?.industry??''})}/>}
+    context={<><button onClick={()=>terminal(symbol)}>{symbol} · {minute?(minute==='intraday'?'分时':minute+' 分钟'):({day:'日',week:'周',month:'月'}[timeframe]+'线')}</button>
+      <button title={watched?'移出自选':'加入自选'} onClick={()=>toggle(symbol)}><Star size={14} fill={watched?'currentColor':'none'}/></button>
+      {sector&&<button onClick={()=>go({space:'market'})}>{sector}</button>}
+      <button onClick={()=>go({space:'settings'})}><LockKeyhole size={12}/>{status?.killSwitch.active?'已急停':'实盘锁定'}</button></>}
+    aiOpen={ai} onAI={()=>setAI(!ai)} ai={<ResearchDock transfer={space==='terminal' && !minute && transfer?.key===timeKey?transfer:undefined} ctx={{...ctx,asOf:space==='market'?snapshot?.tradeDate:!minute && stamp?.key===timeKey?stamp.at:undefined}}
+      configured={configured} watched={watched} onToggleWatch={()=>toggle(symbol)} onTask={task=>go({task},true)} onDeep={deep}/>}>
+    {notice&&<div role="status" className="v4-notice">{notice}</div>}
+    <WorkspaceBoundary key={space}><Suspense fallback={<div className="v4-inset">正在载入工作区…</div>}>
+    {space==='market'?<MarketBoard {...{ctx,go,snapshot,status,events,busy,error,watch,toggle}} openAI={()=>setAI(true)} refresh={()=>{void refreshStatus();void load(true)}}/>:
+    space==='terminal'?<Terminal onEvidence={inspectEvent} closingBoard={error?undefined:snapshot} darkMode={!light} reverseColors={reverse} requestedSymbol={symbol}
+      minute={minute} minuteDate={ctx.minuteDate} onMinuteDate={minuteDate=>go({minuteDate,task:''})} onMinute={v=>go({view:v?'m-'+v:'',range:undefined,task:''})} timeframe={timeframe} adjustment={adjustment} range={range} onViewChange={v=>go({...v,range:v.range})}
+      onDisclosure={disclosure=>go({space:'intel',view:'',disclosure})}
+      onScanSelect={(symbol,range)=>go({symbol,range,sector:'',view:'',task:'',timeframe:'day',adjustment:'QFQ'})}
+      onSymbolChange={id=>go({symbol:id,sector:''})} watchlist={watchIds} onToggleWatch={toggle}
+      sessionLabel={status?.marketSession?.phaseLabel} tushareConfigured={status?.tushareConfigured}
+      onOpenAI={(v,analysis)=>{
+        if(v.dataTimestamp)setStamp({key:timeKey,at:v.dataTimestamp});
+        if(analysis){const id=crypto.randomUUID();setTransfer({key:timeKey,analysis,id});go({task:id},true)}
+        setAI(true);
+      }}
+      onNavigateToIntelligence={v=>intel(v.symbol,'harness')} onNavigateToQuant={id=>go({space:'quant',symbol:id,view:'valuation'})}
+      onNavigateToMarketSector={s=>go({space:'strategy',sector:s||sector,view:s||sector?'sector-detail':'overview'})}
+      onNavigateToStockForecast={id=>intel(id)}/>:
+    <div className="v4-inset"><div className="v4-legacy">
+      {space==='intel'&&<>{tabs([['','情报发现'],['search','搜索与跟踪'],['impact','个股影响'],['sources','公告与检索'],['events','事件与证据'],['harness','深度研究'],['stock-forecast','个股情景']])}
+        {view==='search'?<EventResearch key={symbol} symbol={symbol} go={go}/>:
+        view==='impact'?<StockImpactPanel key={symbol} symbol={symbol} onEvidence={inspectEvent} onChart={()=>terminal(symbol)} onResearch={view=>intel(symbol,view)}/>:
+        (!view||eventId)&&!ctx.disclosure?<IntelligenceRadar initialId={eventId} key={symbol+eventId} symbol={symbol} sector={sector} onTerminal={terminal}
+          onSector={(sector,symbol)=>go({space:'strategy',view:'sector-detail',sector,symbol})}
+          onSources={(disclosure)=>go({view:disclosure?'':'sources',disclosure})}/>:view&&view!=='sources'?hub:<Discovery disclosure={ctx.disclosure} {...{symbol,portfolio,go}}/>}</>}
+      {space==='strategy'&&<Strategy requestedSector={sector} requestedSubTab={strategyView}
+        deepseekConfigured={configured} navigate={(view,sector)=>go({view,sector})}
+        actions={{open:terminal,watch:watchIds,toggle}}/>}
+      {space==='quant'&&<Quant requestedSymbol={symbol} onSelection={select} requestNonce={view==='valuation'?1:0}
+        onNavigateToTerminal={terminal} onNavigateToIntelligence={id=>intel(id)} onNavigateToMarketSector={()=>go({space:'strategy'})}/>}
+      {space==='ledger'&&<>{tabs([['','组合账簿'],['risk','事前风控与急停']])}{view==='risk'?<Risk/>:<Portfolio key={portfolio} portfolioId={portfolio} onPortfolio={id=>go({portfolio:id})}/>}</>}
+      {space==='review'&&<>{tabs([['','预测账簿'],['legacy','AI 情景复核']])}
+        {view==='legacy'?<ForecastReview key={symbol} symbol={symbol} go={go}/>:<Forecast key={symbol+portfolio+sector} {...{symbol,portfolio,sector}} onTerminal={terminal}/>}</>}
+      {space==='settings'&&<>{tabs([['','数据与模型'],['probe','接口诊断'],['skills','工具与技能'],['security','安全检查']])}
+        {view==='probe'?<Probe/>:view==='skills'||view==='security'?hub:
+          <div className="v4-slab"><h1>数据服务与模型</h1>
+            {!status?<p>服务状态不可用</p>:<>
+            <section><b>Tushare · {status.tushareConfigured?'已配置':'未配置在线凭据'}</b>
+              <p>本地证券 {status.overviewMetrics.instrumentsCount} 条　·　日线 {status.overviewMetrics.dailyBarsCount} 条　·　自选 {watch.length} 只</p>
+              <p>{snapshot?.coverageNote}</p>
+              <p>研究用收盘快照 {snapshot?.tradeDate||'暂无'}　·　{snapshot?.syncedAt?new Date(snapshot.syncedAt).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}):'尚未同步'}</p>
+              <p className="v4-subtle">服务端环境变量 TUSHARE_TOKEN · HTTPS 中转 · 常规上限 {status.tushareStatus?.maxRequestsPerMinute??80} 次 / 分钟</p>
+            </section>
+            <section><b>DeepSeek · {configured?status.deepseekModel:'未配置'}</b><p>在服务端配置 DEEPSEEK_API_KEY 后重启。未配置时仍可计算区间、查公告和执行数据巡检。</p></section>
+            <section><b>执行权限 · 实盘委托已锁定</b><p>{status.tradingAuthorization.reason}</p></section></>}
+            <button className="v4-cta" onClick={refreshStatus}>刷新状态</button>
+          </div>}
+      </>}
+    </div></div>}
+    </Suspense></WorkspaceBoundary>
+  </WorkstationShell>
 }

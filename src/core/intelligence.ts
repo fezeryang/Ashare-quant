@@ -136,6 +136,13 @@ const EVENT_CLASSIFIERS: Array<{
     bodyKeywords: /重大诉讼|资产减值|退市风险|债务违约|股份被冻结|异常波动/,
   },
   {
+    type: 'RELATED_TRANSACTION',
+    sentiment: 'NEUTRAL',
+    impactScore: 3,
+    titleKeywords: /关联交易|关联方交易/,
+    bodyKeywords: /本次关联交易|本次交易构成关联交易|日常关联交易额度/,
+  },
+  {
     type: 'BUYBACK',
     sentiment: 'POSITIVE',
     impactScore: 4,
@@ -249,6 +256,7 @@ export function verifyCitationsAgainstChunks(
     const cleanExcerpt = cit.quoteExcerpt.trim();
     const matchesText =
       cleanExcerpt.length >= 4 &&
+      chunk.announcementId === cit.announcementId && chunk.paragraphIndex === cit.paragraphIndex &&
       chunk.pageNumber === cit.pageNumber &&
       chunk.text.includes(cleanExcerpt);
     return {
@@ -309,14 +317,16 @@ export function extractDeterministicIntelligenceEvent(input: {
   availableTime?: string;
   chunks: readonly DocumentChunk[];
 }): IntelligenceEvent {
-  const fullText = input.chunks.map((c) => c.text).join('\n');
+  const chunks=input.chunks.filter(c=>c.symbol===input.symbol && c.announcementId===input.announcementId);
+  const fullText = chunks.map((c) => c.text).join('\n');
   const classification = classifyAnnouncementEvent(input.title, fullText);
   const keyMetrics = extractFinancialMetrics(`${input.title}\n${fullText}`);
 
   // Pick up to 3 most informative chunks for verifiable provenance
-  const rankedChunks = [...input.chunks].sort((a, b) => {
+  const relevant=EVENT_CLASSIFIERS.find(rule=>rule.type===classification.eventType);
+  const rankedChunks = [...chunks].sort((a, b) => {
     const scoreChunk = (c: DocumentChunk) => {
-      let score = 0;
+      let score = relevant && (relevant.titleKeywords.test(c.text)||relevant.bodyKeywords.test(c.text)) ? 6 : 0;
       if (/\d+(?:\.\d+)?(?:亿元|万元|%|元)/.test(c.text)) score += 3;
       if (/董事会|决议|公告|分配|回购|减持|增持|发行|净利润|风险/.test(c.text)) score += 2;
       if (c.text.length >= 40) score += 1;
@@ -330,18 +340,22 @@ export function extractDeterministicIntelligenceEvent(input: {
     announcementId: input.announcementId,
     pageNumber: chunk.pageNumber,
     paragraphIndex: chunk.paragraphIndex,
-    quoteExcerpt: chunk.text.slice(0, 140),
+    quoteExcerpt: (()=>{
+      const at=relevant ? [chunk.text.search(relevant.titleKeywords),chunk.text.search(relevant.bodyKeywords)].filter(i=>i>=0) : [];
+      const start=at.length?Math.max(0,Math.min(...at)-45):0;
+      return chunk.text.slice(start,start+140);
+    })(),
     verified: true,
   }));
 
-  const verifiedCitations = verifyCitationsAgainstChunks(rawCitations, input.chunks);
+  const verifiedCitations = verifyCitationsAgainstChunks(rawCitations, chunks);
   const verifiedCount = verifiedCitations.filter((c) => c.verified).length;
   const { confidenceStatus, eventFeatures } = computeEventFeatures({
     eventType: classification.eventType,
     impactScore: classification.impactScore,
     keyMetrics,
     verifiedCitationCount: verifiedCount,
-    totalChunkCount: input.chunks.length,
+    totalChunkCount: chunks.length,
   });
 
   const leadSnippet = verifiedCitations[0]?.quoteExcerpt || input.title;

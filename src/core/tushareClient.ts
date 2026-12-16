@@ -8,7 +8,7 @@ import type {
 } from '../domain/types.ts';
 
 export const DEFAULT_TUSHARE_PROXY_URL = 'https://tus.sxdata.top/tu_share/';
-export const DEFAULT_TUSHARE_MAX_RPM = 95; // Safely below 100 req/min proxy ceiling
+export const DEFAULT_TUSHARE_MAX_RPM = 80;
 export const DEFAULT_TUSHARE_MAX_RETRIES = 4; // 3-5 retries recommended by proxy provider
 export const DEFAULT_TUSHARE_RETRY_DELAY_MS = 30_000; // 30s interval recommended by proxy provider
 
@@ -24,6 +24,7 @@ export interface TushareTableResponse {
 }
 
 export interface TushareStockBasicRow {
+  pinyin?: string;
   symbol: string;
   code: string;
   exchange: AShareExchange;
@@ -74,7 +75,10 @@ export function assertSafeTushareUrl(rawUrl: string): string {
   try {
     parsed = new URL(trimmed);
   } catch {
-    throw new Error(`无效的 Tushare 中转地址: ${rawUrl}`);
+    throw new Error('无效的 Tushare 中转地址');
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw new Error('Tushare 中转地址禁止携带认证信息或查询参数');
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     throw new Error(`Tushare 中转地址仅支持 http 或 https 协议: ${parsed.protocol}`);
@@ -153,6 +157,7 @@ export class SlidingWindowRateLimiter {
 }
 
 export interface TushareProxyClientOptions {
+  sharedBudget?: { acquire(priority?:boolean): Promise<void>; count(): number };
   apiUrl?: string;
   token: string;
   maxRequestsPerMinute?: number;
@@ -192,6 +197,7 @@ function isPermanentTushareError(code: number, msg: string | null): boolean {
  * Never logs or exposes the token in errors or telemetry.
  */
 export class TushareProxyClient {
+  private readonly sharedBudget?: TushareProxyClientOptions['sharedBudget'];
   private readonly apiUrl: string;
   private readonly token: string;
   private readonly maxRetries: number;
@@ -207,6 +213,7 @@ export class TushareProxyClient {
   private lastError: string | null = null;
 
   constructor(options: TushareProxyClientOptions) {
+    this.sharedBudget = options.sharedBudget;
     this.apiUrl = assertSafeTushareUrl(options.apiUrl || DEFAULT_TUSHARE_PROXY_URL);
     this.token = options.token.trim();
     this.maxRetries = Math.min(5, Math.max(0, options.maxRetries ?? DEFAULT_TUSHARE_MAX_RETRIES));
@@ -231,7 +238,7 @@ export class TushareProxyClient {
 
   getTelemetry(): TushareTelemetrySnapshot {
     return {
-      requestsInLastMinute: this.limiter.getRequestsInWindow(),
+      requestsInLastMinute: this.sharedBudget?.count() ?? this.limiter.getRequestsInWindow(),
       maxRequestsPerMinute: this.limiter.getMaxPerMinute(),
       totalRequests: this.totalRequests,
       totalRetries: this.totalRetries,
@@ -274,16 +281,19 @@ export class TushareProxyClient {
     let lastFailure = '未知代理请求错误';
 
     for (let attempt = 0; attempt <= effectiveRetries; attempt++) {
-      await this.limiter.acquire();
+      if(this.sharedBudget)await this.sharedBudget.acquire(apiName==='rt_k'||apiName==='rt_idx_k');
+      else await this.limiter.acquire();
       this.totalRequests += 1;
 
       const start = Date.now();
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), effectiveTimeoutMs);
 
+      let retryable = true;
       try {
         const res = await this.fetchImpl(this.apiUrl, {
           method: 'POST',
+          redirect: 'error',
           headers: {
             'Content-Type': 'application/json',
             'User-Agent': 'InvestmentOS/1.0',
@@ -298,12 +308,7 @@ export class TushareProxyClient {
 
         if (!res.ok) {
           lastFailure = `Tushare 中转接口返回 HTTP ${res.status}`;
-          this.lastError = lastFailure;
-          if (isRetryableHttpStatus(res.status) && attempt < effectiveRetries) {
-            this.totalRetries += 1;
-            await this.sleepFn(effectiveDelayMs);
-            continue;
-          }
+          retryable = isRetryableHttpStatus(res.status);
           throw new Error(lastFailure);
         }
 
@@ -315,13 +320,7 @@ export class TushareProxyClient {
         if (parsed.code !== 0) {
           const msg = parsed.msg ? String(parsed.msg) : `code=${parsed.code}`;
           lastFailure = `Tushare 接口 ${apiName} 返回错误 (${parsed.code}): ${msg}`;
-          this.lastError = lastFailure;
-
-          if (!isPermanentTushareError(parsed.code, parsed.msg) && attempt < effectiveRetries) {
-            this.totalRetries += 1;
-            await this.sleepFn(effectiveDelayMs);
-            continue;
-          }
+          retryable = !isPermanentTushareError(parsed.code, msg);
           throw new Error(lastFailure);
         }
 
@@ -340,7 +339,8 @@ export class TushareProxyClient {
         lastFailure = safeMsg;
         this.lastError = safeMsg;
 
-        if (attempt < effectiveRetries && !safeMsg.includes('TUSHARE_TOKEN')) {
+        clearTimeout(timer);
+        if (retryable && attempt < effectiveRetries && !safeMsg.includes('TUSHARE_TOKEN')) {
           this.totalRetries += 1;
           await this.sleepFn(effectiveDelayMs);
           continue;
@@ -395,6 +395,7 @@ export function parseTushareStockBasic(json: TushareTableResponse): TushareStock
         industry: typeof r.industry === 'string' && r.industry.trim() ? r.industry.trim() : '未分类',
         area: typeof r.area === 'string' ? r.area.trim() : '',
         market: typeof r.market === 'string' ? r.market.trim() : '',
+        ...(typeof r.cnspell==='string' ? {pinyin:r.cnspell.trim().toLowerCase()} : {}),
         listDate: formatYyyymmddToIso(r.list_date),
       });
     } catch {
@@ -411,7 +412,8 @@ export function parseTushareTradeCal(json: TushareTableResponse): TushareTradeCa
 
   for (const r of rows) {
     const calDate = formatYyyymmddToIso(r.cal_date);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(calDate)) continue;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(calDate) || !Number.isFinite(Date.parse(calDate)) ||
+        new Date(calDate).toISOString().slice(0,10)!==calDate || ![0,1,'0','1'].includes(r.is_open as string|number)) continue;
     const pre = formatYyyymmddToIso(r.pretrade_date);
     out.push({
       exchange: typeof r.exchange === 'string' ? r.exchange.trim() : 'SSE',
@@ -456,12 +458,13 @@ export function parseTushareDailyAndAdj(
       high: Number(r.high),
       low: Number(r.low),
       close: Number(r.close),
-      volLots: Number(r.vol), // Tushare `daily.vol` is already in lots (手, 100 shares)
+      volLots: toFiniteOrNull(r.vol) ?? NaN,
     }))
     .filter(
       (b) =>
         /^\d{4}-\d{2}-\d{2}$/.test(b.date) &&
-        [b.open, b.high, b.low, b.close, b.volLots].every((n) => Number.isFinite(n)),
+        [b.open, b.high, b.low, b.close, b.volLots].every(Number.isFinite) &&
+        b.volLots >= 0 && b.low > 0 && b.low <= Math.min(b.open, b.close) && b.high >= Math.max(b.open, b.close),
     )
     .sort((a, b) => a.date.localeCompare(b.date));
 
@@ -470,12 +473,13 @@ export function parseTushareDailyAndAdj(
   const latestDate = normalized[normalized.length - 1].date;
   const latestAdj = factorMap.get(latestDate) ?? null;
   const useQfq = adjustment === 'QFQ' && latestAdj !== null && latestAdj > 0;
+  if (adjustment === 'QFQ' && (!useQfq || normalized.some(bar => !factorMap.has(bar.date)))) return [];
 
   const round2 = (v: number) => Math.round((v + Number.EPSILON) * 100) / 100;
 
   return normalized.map((bar) => {
     const ratio = useQfq
-      ? (factorMap.get(bar.date) ?? latestAdj) / latestAdj
+      ? factorMap.get(bar.date)! / latestAdj
       : 1;
     return {
       date: bar.date,
@@ -510,7 +514,7 @@ export function parseTushareDailyBasic(
       raw: r,
       tradeDate: formatYyyymmddToIso(r.trade_date),
     }))
-    .filter((item) => /^\d{4}-\d{2}-\d{2}$/.test(item.tradeDate))
+    .filter(item => item.raw.ts_code === expectedSymbol && /^\d{4}-\d{2}-\d{2}$/.test(item.tradeDate))
     .sort((a, b) => b.tradeDate.localeCompare(a.tradeDate));
 
   if (rows.length === 0) return null;

@@ -161,10 +161,12 @@ function computeFactorValueAtIndex(
     return std > 1e-6 ? ret20 / std : null;
   }
   if (factorId === 'QUALITY_ROE') {
-    // STRICT PIT: ONLY inspect financial statements whose disclosedDate <= bar.date!
+    // Date-only disclosures have no publication clock. Use them after that trading day.
     const available = financials
-      .filter((f) => f.symbol === symbol && f.disclosedDate <= date && f.roePct !== null)
-      .sort((a, b) => b.disclosedDate.localeCompare(a.disclosedDate));
+      .filter((f) => f.symbol === symbol && f.reportDate <= f.disclosedDate &&
+        f.disclosedDate < date && (!f.revisedDate || f.revisedDate < date) && Number.isFinite(f.roePct))
+      .sort((a, b) => b.reportDate.localeCompare(a.reportDate) ||
+        (b.revisedDate ?? b.disclosedDate).localeCompare(a.revisedDate ?? a.disclosedDate));
     return available[0]?.roePct ?? null;
   }
   if (factorId === 'VOL_PRICE_BREAKOUT') {
@@ -205,57 +207,108 @@ function computeFactorValueAtIndex(
   return null;
 }
 
-/**
- * Run a Point-in-Time (PIT), A-share realistic cross-sectional factor backtest.
- * Enforces:
- * - T+1 minimum holding (rebalancePeriodDays >= 1)
- * - No lookahead: signals at close of `t` evaluate forward return `(t -> t+H)` strictly after `t`
- * - Strict PIT fundamental filter (`disclosedDate <= t`)
- * - Price-limit fill guards (cannot buy limit-up / sell limit-down)
- * - Explicit A-share commission + sell stamp duty + slippage drag vs Equal-Weight Benchmark
- */
+interface ResearchBook {
+  cash: number;
+  lots: Map<string, { units: number; price: number }>;
+}
+
+function rebalanceAtOpen(book: ResearchBook, symbols: string[], quotes: Map<string, {
+  open: number | null; buyable: boolean; sellable: boolean;
+}>, buyCost: number, sellCost: number) {
+  const blocked: string[] = [];
+  let openingNav = book.cash;
+  for (const [sym, lot] of book.lots) {
+    lot.price = quotes.get(sym)?.open ?? lot.price;
+    openingNav += lot.units * lot.price;
+  }
+  const budget = symbols.length ? openingNav / symbols.length : 0;
+  let sold = 0;
+  let bought = 0;
+  for (const [sym, lot] of book.lots) {
+    const desired = symbols.includes(sym) ? budget / lot.price : 0;
+    const units = lot.units - desired;
+    if (units <= 1e-12) continue;
+    if (!quotes.get(sym)?.sellable) {
+      blocked.push(sym + ' 卖出受限，继续持有');
+      continue;
+    }
+    const amount = units * lot.price;
+    sold += amount;
+    book.cash += amount * (1 - sellCost);
+    if (desired <= 0) book.lots.delete(sym);
+    else lot.units = desired;
+  }
+  const requests: Array<{ symbol: string; amount: number; price: number }> = [];
+  for (const symbol of symbols) {
+    const quote = quotes.get(symbol);
+    const lot = book.lots.get(symbol);
+    const amount = budget - (lot ? lot.units * lot.price : 0);
+    if (amount <= 1e-12) continue;
+    if (!quote?.buyable || !quote.open) {
+      blocked.push(symbol + ' 买入受限，保留现金');
+      continue;
+    }
+    requests.push({ symbol, amount, price: quote.open });
+  }
+  const required = requests.reduce((sum, order) => sum + order.amount, 0) * (1 + buyCost);
+  const scale = required > 0 ? Math.min(1, Math.max(0, book.cash) / required) : 0;
+  for (const { symbol, amount, price } of requests) {
+    const trade = amount * scale;
+    if (trade <= 1e-12) continue;
+    const units = (book.lots.get(symbol)?.units ?? 0) + trade / price;
+    book.lots.set(symbol, { units, price });
+    book.cash -= trade * (1 + buyCost);
+    bought += trade;
+  }
+  book.cash = Math.max(0, book.cash);
+  return { blocked, turnover: openingNav > 0 ? Math.max(bought, sold) / openingNav : 0 };
+}
+
+/** Research units, not executable share lots. Orders follow a frozen close signal at the next open. */
 export function runPitFactorBacktest(
   barsBySymbol: Record<string, DailyBar[]>,
   financialsBySymbol: Record<string, FinancialStatementRecord[]>,
   config: FactorBacktestConfig,
 ): FactorBacktestResult {
-  if (config.rebalancePeriodDays < 1) {
+  if (!Number.isSafeInteger(config.topHoldingsCount) || config.topHoldingsCount < 1 ||
+      ![config.commissionRate, config.stampDutySellRate, config.slippageBps].every(v => Number.isFinite(v) && v >= 0) ||
+      config.commissionRate + config.stampDutySellRate + config.slippageBps / 10000 >= 1) {
+    throw new Error('回测持仓数或交易成本无效');
+  }
+  if (!Number.isSafeInteger(config.rebalancePeriodDays) || config.rebalancePeriodDays < 1) {
     throw new Error('A 股实行 T+1 交收制度，调仓持有期必须 >= 1 个交易日');
   }
-  const symbols = Object.keys(barsBySymbol).filter((s) => (barsBySymbol[s]?.length ?? 0) >= 35);
-  if (symbols.length < 3) {
-    throw new Error(`因子截面回测至少需要 3 只包含 35 根以上日线的 A 股标的（当前有效: ${symbols.length}）`);
-  }
+  const symbols = Object.keys(barsBySymbol).sort();
+  const history: Record<string, DailyBar[]> = {};
+  if (symbols.length < 3) throw new Error('因子截面回测至少需要 3 只标的');
 
   // Build aligned date intersection / union index map
   const dateSet = new Set<string>();
   const barIndexMap = new Map<string, Map<string, number>>();
   for (const sym of symbols) {
     const sorted = [...barsBySymbol[sym]].sort((a, b) => a.date.localeCompare(b.date));
-    barsBySymbol[sym] = sorted;
+    history[sym] = sorted;
     const idxMap = new Map<string, number>();
     sorted.forEach((b, idx) => {
+      if (idxMap.has(b.date)) throw new Error(sym + ' 的日线日期重复');
       idxMap.set(b.date, idx);
       dateSet.add(b.date);
     });
     barIndexMap.set(sym, idxMap);
   }
 
-  const allDates = Array.from(dateSet).sort();
-  // Filter to dates where at least 3 symbols have bars
-  const activeDates = allDates.filter((d) => {
-    let count = 0;
-    for (const sym of symbols) {
-      if (barIndexMap.get(sym)!.has(d)) count++;
-    }
-    return count >= 3;
-  });
-
-  if (activeDates.length < 30) {
-    throw new Error('多标的公共对齐交易日不足 30 日，请先在行情终端同步更多标的日 K 线');
+  const activeDates = Array.from(dateSet).sort();
+  if (activeDates.length < 35) {
+    throw new Error('日线交易日不足 35 日，请先同步更多日 K 线');
   }
 
-  const startOffset = 20;
+  const warmup = 20;
+  const startOffset = activeDates.findIndex((date, i) => i >= warmup && symbols.filter((symbol) => {
+    const idx = barIndexMap.get(symbol)?.get(date);
+    if (idx == null || idx < warmup || history[symbol][idx].close <= 0) return false;
+    return Number.isFinite(computeFactorValueAtIndex(config.factorId, symbol, history[symbol], idx, financialsBySymbol[symbol] ?? []));
+  }).length >= 3);
+  if (startOffset === -1) throw new Error('有效调仓周期不足，至少需要三只在同日可计算因子的标的');
   const step = config.rebalancePeriodDays;
   const icList: number[] = [];
   const rankIcList: number[] = [];
@@ -266,8 +319,8 @@ export function runPitFactorBacktest(
   let benchNav = 1.0;
   let peakNav = 1.0;
   let maxDrawdown = 0;
-  let prevHoldings = new Set<string>();
-  const pitViolations: string[] = [];
+  const pitViolations = new Set<string>();
+  if (!config.enforcePriceLimits) pitViolations.add('未启用涨跌停约束');
 
   const quantileBuckets: Array<{ sum: number; count: number }> = Array.from({ length: 5 }, () => ({
     sum: 0,
@@ -285,125 +338,114 @@ export function runPitFactorBacktest(
   ];
 
   let rebalanceCount = 0;
+  let eligiblePeriods = 0;
+  let blockedCount = 0;
+  const gross: ResearchBook = { cash: 1, lots: new Map() };
+  const strategy: ResearchBook = { cash: 1, lots: new Map() };
+  const benchmark: ResearchBook = { cash: 1, lots: new Map() };
+  const buyCost = config.commissionRate + config.slippageBps / 10000;
+  const sellCost = buyCost + config.stampDutySellRate;
+  const barAt = (symbol: string, day: string) => {
+    const index = barIndexMap.get(symbol)?.get(day);
+    return index == null ? undefined : history[symbol][index];
+  };
+  const markBook = (book: ResearchBook, day: string) => {
+    let value = book.cash;
+    for (const [symbol, lot] of book.lots) {
+      const close = barAt(symbol, day)?.close;
+      if (close && close > 0 && Number.isFinite(close)) lot.price = close;
+      else pitViolations.add(`${day} ${symbol} 收盘价缺失，沿用上次估值`);
+      value += lot.units * lot.price;
+    }
+    return value;
+  };
   for (let i = startOffset; i + step < activeDates.length; i += step) {
     const tDate = activeDates[i];
+    const executionDate = activeDates[i+1];
     const nextDate = activeDates[i + step];
-
-    const candidates: Array<{
-      symbol: string;
-      factorScore: number;
-      fwdRet: number;
-      entryLimitedUp: boolean;
-      exitLimitedDown: boolean;
-    }> = [];
-
-    for (const sym of symbols) {
-      const idxMap = barIndexMap.get(sym)!;
-      const tIdx = idxMap.get(tDate);
-      const nIdx = idxMap.get(nextDate);
-      if (tIdx === undefined || nIdx === undefined || tIdx < 1 || nIdx <= tIdx) continue;
-
-      const bars = barsBySymbol[sym];
-      // Strict PIT assertion check
-      if (bars[tIdx].date > tDate || bars[nIdx].date <= tDate) {
-        pitViolations.push(`${sym} 时点错位: t=${tDate}, next=${bars[nIdx].date}`);
+    const candidates: Array<{ symbol: string; factorScore: number }> = [];
+    for (const symbol of symbols) {
+      const index = barIndexMap.get(symbol)!.get(tDate);
+      if (index == null || index < warmup) continue;
+      const bars = history[symbol];
+      if (!(bars[index].close > 0)) continue;
+      const factorScore = computeFactorValueAtIndex(config.factorId, symbol, bars, index, financialsBySymbol[symbol] ?? []);
+      if (factorScore !== null && Number.isFinite(factorScore)) candidates.push({ symbol, factorScore });
+    }
+    // Freeze rank and membership before looking at any price after the signal.
+    candidates.sort((a, b) => b.factorScore - a.factorScore || a.symbol.localeCompare(b.symbol));
+    const universe = candidates.length >= 3 ? candidates.map((c) => c.symbol) : [];
+    const selected = universe.slice(0, config.topHoldingsCount);
+    if (universe.length) eligiblePeriods++;
+    const quotes = new Map<string, { open: number | null; buyable: boolean; sellable: boolean }>();
+    for (const symbol of new Set([...universe, ...strategy.lots.keys(), ...gross.lots.keys(), ...benchmark.lots.keys()])) {
+      const previous = barAt(symbol, activeDates[i-1]);
+      const signal = barAt(symbol, tDate);
+      const next = barAt(symbol, executionDate);
+      const open = next && next.open > 0 && Number.isFinite(next.open) ? next.open : null;
+      if (open === null || !previous?.close || !signal?.close) {
+        pitViolations.add(`${executionDate} ${symbol} 缺开盘或参考价，暂停交易`);
         continue;
       }
-
-      const finList = financialsBySymbol[sym] ?? [];
-      const factorScore = computeFactorValueAtIndex(config.factorId, sym, bars, tIdx, finList);
-      if (factorScore === null || !Number.isFinite(factorScore)) continue;
-
-      const entryClose = bars[tIdx].close;
-      const exitClose = bars[nIdx].close;
-      if (entryClose <= 0 || exitClose <= 0) continue;
-
-      const limitThresh = getPriceLimitThreshold(sym);
-      const entryDailyRet = bars[tIdx].close / bars[tIdx - 1].close - 1;
-      const exitDailyRet =
-        nIdx >= 1 && bars[nIdx - 1].close > 0 ? bars[nIdx].close / bars[nIdx - 1].close - 1 : 0;
-
-      candidates.push({
-        symbol: sym,
-        factorScore,
-        fwdRet: exitClose / entryClose - 1,
-        entryLimitedUp: entryDailyRet >= limitThresh,
-        exitLimitedDown: exitDailyRet <= -limitThresh,
+      const threshold = getPriceLimitThreshold(symbol);
+      const atSignal = signal.close / previous.close - 1;
+      const atOpen = open / signal.close - 1;
+      const canTrade = signal.volumeLots > 0 && next!.volumeLots > 0;
+      quotes.set(symbol, {
+        open,
+        buyable: canTrade && (!config.enforcePriceLimits || Math.max(atSignal, atOpen) < threshold),
+        sellable: canTrade && (!config.enforcePriceLimits || Math.min(atSignal, atOpen) > -threshold),
       });
     }
-
-    if (candidates.length < 3) continue;
-    rebalanceCount++;
-
-    const xs = candidates.map((c) => c.factorScore);
-    const ys = candidates.map((c) => c.fwdRet);
-    icList.push(pearsonCorrelation(xs, ys));
-    rankIcList.push(spearmanRankCorrelation(xs, ys));
-
-    // Quantile binning Q1 (lowest) .. Q5 (highest)
-    const sortedAsc = [...candidates].sort((a, b) => a.factorScore - b.factorScore);
-    sortedAsc.forEach((c, rankIdx) => {
-      const q = Math.min(4, Math.floor((rankIdx / sortedAsc.length) * 5));
-      quantileBuckets[q].sum += c.fwdRet;
-      quantileBuckets[q].count += 1;
+    const fills = universe.length
+      ? rebalanceAtOpen(strategy, selected, quotes, buyCost, sellCost)
+      : { blocked: ['有效截面不足，维持原持仓'], turnover: 0 };
+    if (universe.length) {
+      rebalanceAtOpen(gross, selected, quotes, 0, 0);
+      rebalanceAtOpen(benchmark, universe, quotes, buyCost, sellCost);
+    }
+    if (universe.length) blockedCount += fills.blocked.length;
+    turnovers.push(fills.turnover);
+    // Future labels are used only for IC and mark-to-market after the orders are frozen.
+    const labels = candidates.flatMap(({symbol, factorScore}) => {
+      const open = quotes.get(symbol)?.open;
+      const end = barAt(symbol, nextDate)?.close;
+      if (!end || end <= 0) pitViolations.add(`${nextDate} ${symbol} 缺期末价，标签不完整`);
+      return open && end && end > 0 ? [{factorScore, fwdRet: end / open - 1}] : [];
     });
-
-    // Select top K executable candidates (skip limit-up if price limit guard active)
-    const rankedDesc = [...candidates].sort((a, b) => b.factorScore - a.factorScore);
-    const tradable = config.enforcePriceLimits
-      ? rankedDesc.filter((c) => !c.entryLimitedUp)
-      : rankedDesc;
-    const picked = (tradable.length > 0 ? tradable : rankedDesc).slice(
-      0,
-      Math.min(config.topHoldingsCount, rankedDesc.length),
-    );
-    const nextHoldings = new Set(picked.map((p) => p.symbol));
-
-    // One-way turnover fraction
-    let soldCount = 0;
-    for (const h of prevHoldings) {
-      if (!nextHoldings.has(h)) soldCount++;
+    if (labels.length >= 3) {
+      const xs = labels.map((c) => c.factorScore);
+      const ys = labels.map((c) => c.fwdRet);
+      icList.push(pearsonCorrelation(xs, ys));
+      rankIcList.push(spearmanRankCorrelation(xs, ys));
+      labels.reverse().forEach((c, rankIndex) => {
+        const q = Math.round(rankIndex * 4 / (labels.length - 1));
+        quantileBuckets[q].sum += c.fwdRet;
+        quantileBuckets[q].count++;
+      });
     }
-    let boughtCount = 0;
-    for (const h of nextHoldings) {
-      if (!prevHoldings.has(h)) boughtCount++;
+    const previousNav = netNav;
+    for (let day = i + 1; day <= i + step; day++) {
+      netNav = markBook(strategy, activeDates[day]);
+      grossNav = markBook(gross, activeDates[day]);
+      benchNav = markBook(benchmark, activeDates[day]);
+      peakNav = Math.max(peakNav, netNav);
+      maxDrawdown = Math.max(maxDrawdown, (peakNav - netNav) / peakNav);
     }
-    const denom = Math.max(1, Math.max(prevHoldings.size, nextHoldings.size));
-    const oneWayTurnover = prevHoldings.size === 0 ? 1 : (soldCount + boughtCount) / (2 * denom);
-    turnovers.push(oneWayTurnover);
-
-    const slippage = config.slippageBps / 10000;
-    const buyCostRate = config.commissionRate + slippage;
-    const sellCostRate = config.commissionRate + config.stampDutySellRate + slippage;
-    const periodCostRate =
-      prevHoldings.size === 0
-        ? buyCostRate
-        : oneWayTurnover * (buyCostRate + sellCostRate);
-
-    const grossRet = picked.reduce((acc, p) => acc + p.fwdRet, 0) / picked.length;
-    const netRet = grossRet - periodCostRate;
-    const benchRet = candidates.reduce((acc, c) => acc + c.fwdRet, 0) / candidates.length;
-
-    grossNav *= 1 + grossRet;
-    netNav *= 1 + netRet;
-    benchNav *= 1 + benchRet;
-    periodReturnsNet.push(netRet);
-
-    if (netNav > peakNav) peakNav = netNav;
-    const dd = peakNav > 0 ? (peakNav - netNav) / peakNav : 0;
-    if (dd > maxDrawdown) maxDrawdown = dd;
-
-    prevHoldings = nextHoldings;
+    periodReturnsNet.push(previousNav > 0 ? netNav / previousNav - 1 : 0);
+    rebalanceCount++;
     navSeries.push({
-      date: nextDate,
+      date: nextDate, signalDate: tDate, executionDate, selected,
+      held: [...strategy.lots.keys()], blocked: fills.blocked,
+      cashPct: netNav > 0 ? Number((100 * strategy.cash / netNav).toFixed(2)) : 0,
       strategyNetNav: Number(netNav.toFixed(4)),
       strategyGrossNav: Number(grossNav.toFixed(4)),
       benchmarkNav: Number(benchNav.toFixed(4)),
-      turnoverPct: Number((oneWayTurnover * 100).toFixed(1)),
+      turnoverPct: Number((fills.turnover * 100).toFixed(1)),
     });
   }
 
-  if (rebalanceCount === 0) {
+  if (eligiblePeriods === 0) {
     throw new Error('有效调仓周期不足，未能形成可信回测序列');
   }
 
@@ -463,11 +505,13 @@ export function runPitFactorBacktest(
       ((turnovers.reduce((a, b) => a + b, 0) / Math.max(1, turnovers.length)) * 100).toFixed(1),
     ),
     totalCostDragPct: Number((grossAnnualizedReturnPct - annualizedReturnPct).toFixed(2)),
-    pitAuditPassed: pitViolations.length === 0,
-    pitAuditDetails:
-      pitViolations.length === 0
-        ? `已扫描 ${rebalanceCount} 次调仓、${symbols.length} 只标的：0 次未来行情或未披露财报泄漏（严格执行 T+1 及 disclosedDate <= t）。`
-        : pitViolations.join('；'),
+    pitAuditPassed: pitViolations.size === 0,
+    pitAuditDetails: [
+      `收盘选股，次日开盘试算。有效选股 ${eligiblePeriods} / ${rebalanceCount} 期，弃权 ${rebalanceCount - eligiblePeriods} 期，受阻 ${blockedCount} 笔`,
+      `首个有效截面前 ${startOffset} 个交易日未计入收益`,
+      '按样本日线及披露日期重建，未验证历史成分和复权版本',
+      ...[...pitViolations].slice(0, 6),
+    ].join('。'),
     quantileStats,
     navSeries,
   };

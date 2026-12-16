@@ -18,12 +18,11 @@ import {
 import type { DailyBar, MarketSnapshot } from '../domain/types.ts';
 import type { InstrumentShortTermMeta, MarketDailyBasicRow, MarketDailyRow } from './shortTermLeaderEngine.ts';
 
-test('assertSafeMarketIndexUrl allows Tencent HTTPS endpoints and blocks SSRF/HTTP', () => {
-  const ok = assertSafeMarketIndexUrl('https://qt.gtimg.cn/q=sh000001');
-  assert.equal(ok.hostname, 'qt.gtimg.cn');
-  const ok2 = assertSafeMarketIndexUrl('https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=sh000001,day,,,25,qfq');
-  assert.equal(ok2.hostname, 'web.ifzq.gtimg.cn');
-
+test('assertSafeMarketIndexUrl allows only the configured Tushare relay', () => {
+  const ok = assertSafeMarketIndexUrl('https://tus.sxdata.top/tu_share/');
+  assert.equal(ok.hostname, 'tus.sxdata.top');
+  assert.throws(() => assertSafeMarketIndexUrl('https://qt.gtimg.cn/q=sh000001'));
+  assert.throws(() => assertSafeMarketIndexUrl('https://web.ifzq.gtimg.cn/appstock/app/fqkline/get'));
   assert.throws(() => assertSafeMarketIndexUrl('http://qt.gtimg.cn/q=sh000001'));
   assert.throws(() => assertSafeMarketIndexUrl('https://127.0.0.1/admin'));
   assert.throws(() => assertSafeMarketIndexUrl('https://evil.example.com/api'));
@@ -269,7 +268,9 @@ test('computeMarketSectorStructure produces leading & lagging sectors with per-s
 
   assert.equal(snap.laggingSectors[0].industry, '煤炭开采');
   assert.equal(snap.laggingSectors[0].regimeCategory, 'LEADING_FALL');
-  assert.equal(snap.laggingSectors[0].regimeState, '高位退潮核按钮');
+  // Three observations cannot establish five-day prior strength.
+  assert.equal(snap.laggingSectors[0].fiveDayAvgPctChg, null);
+  assert.equal(snap.laggingSectors[0].regimeState, '恐慌放量杀跌');
   assert.equal(snap.laggingSectors[0].topLosers[0].symbol, '000201.SZ');
   assert.equal(snap.laggingSectors[0].topLosers[0].stateTag, '放量恐慌跌停');
   assert.equal(snap.laggingSectors[0].topGainers[0].symbol, '000204.SZ');

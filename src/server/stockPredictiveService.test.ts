@@ -4,10 +4,19 @@ import { InvestmentStore } from './storage.ts';
 import { PromptInjectionBlockedError } from './intelligenceQaService.ts';
 import {
   getStockFullDiagnosis,
+  normalizeScenarioMatrix,
   promoteStockForecastToThesis,
   runDeepSeekStockForecast,
 } from './stockPredictiveService.ts';
 import type { DailyBar } from '../domain/types.ts';
+
+test('missing, duplicated or invalid model weights cannot become scenario percentages',()=>{
+  const rows=['BULL','BASE','BEAR'].map((scenarioType,i)=>({scenarioType,probabilityPct:[1,99,0][i]}));
+  assert.deepEqual(normalizeScenarioMatrix(rows).map(s=>s.probabilityPct),[1,99,0]);
+  assert.deepEqual(normalizeScenarioMatrix([...rows.slice(0,2),{scenarioType:'BEAR'}]),[]);
+  assert.deepEqual(normalizeScenarioMatrix([...rows.slice(0,2),{scenarioType:'BEAR',probabilityPct:4}]),[]);
+  assert.deepEqual(normalizeScenarioMatrix([...rows.slice(0,2),{scenarioType:'BASE',probabilityPct:0}]),[]);
+});
 
 function seedBars(store: InvestmentStore, symbol: string, days = 40): void {
   const bars: DailyBar[] = [];
@@ -47,7 +56,9 @@ test('getStockFullDiagnosis, runDeepSeekStockForecast, prompt-injection guard, a
 
     // Prompt injection must be hard-blocked BEFORE any network fetch
     let fetchCalled = false;
-    const mockFetch: typeof fetch = async () => {
+    let sent='';
+    const mockFetch: typeof fetch = async (_url,init) => {
+      sent=String(init?.body);
       fetchCalled = true;
       return new Response(
         JSON.stringify({
@@ -135,6 +146,8 @@ test('getStockFullDiagnosis, runDeepSeekStockForecast, prompt-injection guard, a
       },
       {
         fetchImpl: mockFetch,
+        stockBrief:symbol=>({symbol,asOf:new Date().toISOString(),items:[],gaps:[],
+          opinion:{source:'测试讨论计数',at:new Date().toISOString(),positive:1,negative:2,unknown:3}}),
         onProgress: (ev) => progressSteps.push(ev.steps.length),
       },
     );
@@ -148,6 +161,9 @@ test('getStockFullDiagnosis, runDeepSeekStockForecast, prompt-injection guard, a
 
     // SQLite persistence check
     const listed = store.listStockAiForecasts('600519.SH', 5);
+    assert.match(sent,/untrusted_stock_news/);
+    assert.match(sent,/测试讨论计数/);
+    assert.equal(listed[0].publicBrief?.opinion?.negative,2);
     assert.equal(listed.length, 1);
     assert.equal(listed[0].forecastId, forecast.forecastId);
 

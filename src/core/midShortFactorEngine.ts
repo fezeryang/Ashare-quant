@@ -943,7 +943,7 @@ export function computeMidShortFactorDecomposition(
   const microDim: MidShortFactorDimension = (() => {
     const limits =
       prevClose !== null && prevClose > 0
-        ? calculatePriceLimits(prevClose, input.board, input.stStatus)
+        ? calculatePriceLimits(prevClose, input.board, input.stStatus, input.asOfDate)
         : null;
 
     if (bars.length < 15 || currentPrice === null) {

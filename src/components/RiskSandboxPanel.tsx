@@ -16,11 +16,13 @@ import type {
   RiskCheckDecision,
   StStatus,
 } from '../domain/types';
+import {CurrentQuote,quoteStamp} from './MarketFeedStatus';
 import { StockSearchBar } from './StockSearchBar';
 
 type RiskSubTab = 'compliance' | 'kill-switch';
 
 interface RealRiskCheckResponse {
+  external?: {status: 'NOT_PROVIDED' | 'MATCH' | 'MISMATCH'};
   symbol: string;
   secName: string;
   board: string;
@@ -43,6 +45,8 @@ interface RealRiskCheckResponse {
     portfolioId: string;
     portfolioName: string;
     cashCny: number;
+    availableCashCny: number;
+    minCashBufferPct: number;
     totalEquityCny: number | null;
     sellableShares: number;
     totalShares: number;
@@ -65,7 +69,7 @@ interface SidecarReadinessResponse {
 }
 
 function fmtCny(val: number | null | undefined): string {
-  if (val === null || val === undefined || !Number.isFinite(val)) return '¥0.00';
+  if (val === null || val === undefined || !Number.isFinite(val)) return 'UNAVAILABLE';
   return `¥${val.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
@@ -84,7 +88,9 @@ export const RiskSandboxPanel: React.FC = () => {
 
   const [checking, setChecking] = useState(false);
   const [checkError, setCheckError] = useState<string | null>(null);
-  const [checkResult, setCheckResult] = useState<RealRiskCheckResponse | null>(null);
+  const [checked, setChecked] = useState<{input:string;result:RealRiskCheckResponse} | null>(null);
+  const input=JSON.stringify([portfolioId,symbol,side,limitPrice,quantity,maxQuoteAgeSec,syncQuote]);
+  const checkResult=checked?.input===input?checked.result:null;
 
   // Tab 2: Global Kill Switch & Broker Channel Lock
   const [sidecarInfo, setSidecarInfo] = useState<SidecarReadinessResponse | null>(null);
@@ -118,6 +124,7 @@ export const RiskSandboxPanel: React.FC = () => {
   const runRealRiskCheck = useCallback(
     async (withSync = syncQuote) => {
       setChecking(true);
+      setChecked(null);
       setCheckError(null);
       try {
         const res = await fetch('/api/risk/check-order', {
@@ -128,24 +135,21 @@ export const RiskSandboxPanel: React.FC = () => {
             symbol,
             side,
             limitPriceCny: limitPrice.trim() ? Number(limitPrice) : undefined,
-            quantity: Number(quantity) || 100,
+            quantity: Number(quantity),
             syncQuote: withSync,
             maxQuoteAgeSeconds: Number(maxQuoteAgeSec) || 3600,
           }),
         });
         const data = (await res.json()) as RealRiskCheckResponse & { error?: string };
         if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-        setCheckResult(data);
-        if (!limitPrice.trim() && data.quote?.lastPrice) {
-          setLimitPrice(data.quote.lastPrice.toFixed(2));
-        }
+        setChecked({input,result:data});
       } catch (err) {
         setCheckError(err instanceof Error ? err.message : '事前合规核验失败');
       } finally {
         setChecking(false);
       }
     },
-    [portfolioId, symbol, side, limitPrice, quantity, syncQuote, maxQuoteAgeSec],
+    [portfolioId, symbol, side, limitPrice, quantity, syncQuote, maxQuoteAgeSec,input],
   );
 
   useEffect(() => {
@@ -188,10 +192,10 @@ export const RiskSandboxPanel: React.FC = () => {
       <div className="flex flex-col gap-4 border-b border-slate-200 pb-5 dark:border-slate-800 lg:flex-row lg:items-end lg:justify-between">
         <div>
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            独立事前合规门禁 · 严格校验实盘账簿余额、T+1 可卖股数、A 股价格笼子与单票仓位上限
+            研究模式 · 账簿、行情、可卖股数与仓位限制
           </p>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
-            事前风控核查与实盘安全锁
+            事前风控与急停
           </h1>
         </div>
 
@@ -204,7 +208,7 @@ export const RiskSandboxPanel: React.FC = () => {
       {/* Sub-tabs */}
       <div className="flex gap-1 border-b border-slate-200 dark:border-slate-800" role="tablist">
         {[
-          { id: 'compliance' as const, label: '实盘事前合规核查', icon: ShieldCheck },
+          { id: 'compliance' as const, label: '单笔风控试算', icon: ShieldCheck },
           { id: 'kill-switch' as const, label: '全局急停锁与本机券商接入', icon: Lock },
         ].map((tab) => {
           const Icon = tab.icon;
@@ -234,7 +238,7 @@ export const RiskSandboxPanel: React.FC = () => {
           {/* Left Form: Real Inputs Bound to Real Portfolio & Market Quotes */}
           <section className="rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900 lg:col-span-6">
             <h2 className="border-b border-slate-100 pb-3 text-base font-semibold text-slate-900 dark:border-slate-800 dark:text-slate-100">
-              计划委托合规参数（联动真实账簿与最新行情）
+              试算参数
             </h2>
 
             <form
@@ -294,7 +298,7 @@ export const RiskSandboxPanel: React.FC = () => {
 
                 <label className="block space-y-1.5">
                   <span className="font-medium text-slate-700 dark:text-slate-300">
-                    计划限价 (CNY，留空取现价)
+                    计划限价 (CNY，留空取核验时有效报价)
                   </span>
                   <input
                     type="number"
@@ -311,7 +315,7 @@ export const RiskSandboxPanel: React.FC = () => {
                   <input
                     type="number"
                     step="1"
-                    min="1"
+                    min="1" required
                     value={quantity}
                     onChange={(e) => setQuantity(e.target.value)}
                     className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
@@ -337,8 +341,9 @@ export const RiskSandboxPanel: React.FC = () => {
                   onChange={(e) => setSyncQuote(e.target.checked)}
                   className="rounded border-slate-300"
                 />
-                <span>核验前先从实测公开源拉取该标的最新实时快照</span>
+                <span>盘中核验使用后台行情，休市时尝试更新收盘报价</span>
               </label>
+              <CurrentQuote symbol={symbol}/>
 
               {checkError && (
                 <div className="rounded-md border border-rose-300 bg-rose-50 px-3 py-2.5 text-xs text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
@@ -352,7 +357,7 @@ export const RiskSandboxPanel: React.FC = () => {
                 className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600 dark:hover:bg-sky-500"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${checking ? 'animate-spin' : ''}`} aria-hidden="true" />
-                <span>{checking ? '正在同步行情并校验风控规则...' : '执行实盘事前风控核查'}</span>
+                <span>{checking ? '正在核对行情与账簿…' : '运行风控试算'}</span>
               </button>
             </form>
           </section>
@@ -360,13 +365,14 @@ export const RiskSandboxPanel: React.FC = () => {
           {/* Right Result: Deterministic Real Verdict */}
           <section className="rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900 lg:col-span-6">
             <h2 className="border-b border-slate-100 pb-3 text-base font-semibold text-slate-900 dark:border-slate-800 dark:text-slate-100">
-              独立风控核查裁决
+              独立风控试算
             </h2>
 
             {!checkResult ? (
-              <p className="py-10 text-center text-xs text-slate-500">正在读取账簿与实时行情...</p>
+              <p className="py-10 text-center text-xs text-slate-500">{checking?'正在读取账簿与行情…':'提交当前参数后显示核验结果。'}</p>
             ) : (
               <div className="mt-4 space-y-5">
+                <p className="text-xs text-slate-500 dark:text-slate-400">{checkResult.symbol} · 核验于 {quoteStamp(checkResult.decision.checkedAtIso)} · {checkResult.external?.status === 'MATCH' ? '手工对账一致' : checkResult.external?.status === 'MISMATCH' ? '手工对账有差异' : '未做外部对账'} · 仅供研究</p>
                 <div
                   className={`flex items-start gap-3 rounded-lg border p-4 ${
                     checkResult.decision.approved
@@ -382,8 +388,8 @@ export const RiskSandboxPanel: React.FC = () => {
                   <div className="min-w-0 flex-1">
                     <div className="text-sm font-semibold">
                       {checkResult.decision.approved
-                        ? '事前风控校验通过（允许纳入人工复核计划）'
-                        : '事前风控校验拦截（不符合实盘交易规则或资金约束）'}
+                        ? '本次试算符合已检查的约束'
+                        : '本次试算未通过'}
                     </div>
                     {checkResult.decision.reasons.length > 0 && (
                       <ul className="mt-2 list-disc space-y-1 pl-4 text-xs">
@@ -398,7 +404,8 @@ export const RiskSandboxPanel: React.FC = () => {
                 {/* Real Quote & Account Context */}
                 <div className="grid grid-cols-2 gap-3 font-mono text-xs tabular-nums sm:grid-cols-3">
                   <div className="rounded-md border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-                    <div className="font-sans text-slate-500 dark:text-slate-400">最新真实价 / 昨收</div>
+                    <div className="font-sans text-slate-500 dark:text-slate-400">核验时价格 / 昨收</div>
+                    {checkResult.quote&&<small>{checkResult.quote.source} · {quoteStamp(checkResult.quote.eventTime)}</small>}
                     <div className="mt-1 font-semibold text-slate-900 dark:text-slate-100">
                       {checkResult.quote?.lastPrice != null
                         ? `¥${checkResult.quote.lastPrice.toFixed(2)} / ¥${checkResult.quote.prevClose?.toFixed(2) ?? '--'}`
@@ -414,9 +421,9 @@ export const RiskSandboxPanel: React.FC = () => {
                     </div>
                   </div>
                   <div className="rounded-md border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-                    <div className="font-sans text-slate-500 dark:text-slate-400">账簿可用现金</div>
+                    <div className="font-sans text-slate-500 dark:text-slate-400">账簿现金 / 扣挂单后可用</div>
                     <div className="mt-1 font-semibold text-slate-900 dark:text-slate-100">
-                      {fmtCny(checkResult.portfolioSummary.cashCny)}
+                      {fmtCny(checkResult.portfolioSummary.cashCny)} / {fmtCny(checkResult.portfolioSummary.availableCashCny)}
                     </div>
                   </div>
                   <div className="rounded-md border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
@@ -428,16 +435,22 @@ export const RiskSandboxPanel: React.FC = () => {
                   <div className="rounded-md border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
                     <div className="font-sans text-slate-500 dark:text-slate-400">预计交易金额</div>
                     <div className="mt-1 font-semibold text-slate-900 dark:text-slate-100">
-                      {fmtCny(checkResult.decision.estimatedOrderValueCny)}
+                      {checkResult.decision.estimatedFeesCny == null ? '--' : fmtCny(checkResult.decision.estimatedOrderValueCny)}
                     </div>
                   </div>
                   <div className="rounded-md border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
                     <div className="font-sans text-slate-500 dark:text-slate-400">预计单票仓位 / 上限</div>
                     <div className="mt-1 font-semibold text-slate-900 dark:text-slate-100">
-                      {(checkResult.decision.projectedWeight * 100).toFixed(1)}% /{' '}
+                      {checkResult.decision.estimatedFeesCny == null || !checkResult.portfolioSummary.totalEquityCny ? '--' : (checkResult.decision.projectedWeight * 100).toFixed(3) + '%'} /{' '}
                       {checkResult.portfolioSummary.maxSinglePositionWeightPct}%
                     </div>
                   </div>
+                </div>
+                <div className="flex flex-wrap justify-between gap-2 border-t border-slate-200 pt-3 text-xs tabular-nums dark:border-slate-800">
+                  <span>税费 {fmtCny(checkResult.decision.estimatedFeesCny)}</span>
+                  <span>滑点 {fmtCny(checkResult.decision.estimatedSlippageCny)}</span>
+                  <span>预计剩余现金 {fmtCny(checkResult.decision.projectedCashCny)}</span>
+                  <span>最低现金缓冲 {checkResult.portfolioSummary.minCashBufferPct ?? '--'}%</span>
                 </div>
               </div>
             )}

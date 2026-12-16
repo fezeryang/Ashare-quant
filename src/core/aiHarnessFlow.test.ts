@@ -124,14 +124,14 @@ test('aiHarnessService parses DeepSeek epistemic breakdown, token usage, and mod
       {
         skillId: 'skill-financial-analysis',
         symbol: '600519.SH',
-        requestedModel: 'deepseek-chat',
+        requestedModel: 'deepseek-flash',
         maxToolTurns: 2,
       },
       { fetchImpl: mockFetch },
     );
 
     assert.equal(run.status, 'COMPLETED');
-    assert.equal(run.modelUsed, 'deepseek-chat');
+    assert.equal(run.modelUsed, 'deepseek-flash');
     assert.equal(run.maxToolTurns, 2);
     assert.equal(run.tokenUsage?.totalTokens, 605);
     assert.equal(run.epistemicBreakdown?.invalidationConditions[0], '若单季经营现金流净额同比转负，本结论失效');

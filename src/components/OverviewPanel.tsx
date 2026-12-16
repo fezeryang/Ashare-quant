@@ -90,7 +90,7 @@ interface OverviewPanelProps {
 }
 
 function fmtCny(val: number | null | undefined): string {
-  if (val === null || val === undefined || !Number.isFinite(val)) return '¥0.00';
+  if (val === null || val === undefined || !Number.isFinite(val)) return '—';
   return `¥${val.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
@@ -139,7 +139,7 @@ const WORKSPACE_MODULES: Array<{
   {
     tab: 'probe',
     title: '数据源可用性与多源交叉探测',
-    summary: '实时检验腾讯、新浪、东方财富与巨潮资讯接口响应状态、编码规范及跨源价差对比。',
+    summary: '检查 Tushare 中转、收盘时间及巨潮公告。',
     actionLabel: '探测数据源',
     icon: Activity,
   },
@@ -285,7 +285,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = ({
                 {systemStatus.tushareStatus?.maxRetries ?? 4}次重试）
               </span>
             ) : (
-              <span>待配置 TUSHARE_TOKEN（已启用公开智能检索）</span>
+              <span>待配置 TUSHARE_TOKEN（仅可检索本地目录）</span>
             )}
           </div>
         </div>

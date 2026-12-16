@@ -1,3 +1,5 @@
+import { validTradingDate } from '../core/quoteTime.ts';
+import { getShanghaiParts } from '../core/calendar.ts';
 import crypto from 'node:crypto';
 import { normalizeAShareSymbolInput, parseAShareSymbol, roundCnyCents } from '../core/ashareRules.ts';
 import {
@@ -156,7 +158,10 @@ function estimateAnnualizedFcfFromStatements(statements: readonly FinancialState
   }
 
   const latest = statements[0];
-  const rawFcf = latest.freeCashFlowCny ?? latest.operatingCashFlowCny ?? latest.parentNetProfitCny ?? 0;
+  const rawFcf = latest.freeCashFlowCny;
+  if (rawFcf == null || !Number.isFinite(rawFcf)) {
+    throw new Error('缺少自由现金流，无法估值。请核实经营现金流和资本开支');
+  }
   let multiplier = 1;
   if (latest.reportDate.endsWith('-03-31')) multiplier = 4;
   else if (latest.reportDate.endsWith('-06-30')) multiplier = 2;
@@ -184,54 +189,80 @@ export async function runDcfForSymbol(
   valuation: DcfValuationResult;
   reverseDcf: ReverseDcfInsight;
   latestStatement: FinancialStatementRecord;
+  notes: string[];
+  priceAsOf: string | null;
+  priceSource: string;
+  priceReceivedAt: string | null;
 }> {
   const parsed = parseAShareSymbol(normalizeAShareSymbolInput(rawSymbol));
-  let statements = store.getFinancialStatements(parsed.symbol);
-  if (statements.length === 0) {
-    const synced = await syncEastmoneyFinancialStatements(store, parsed.symbol);
-    statements = synced.statements;
+  const today = getShanghaiParts(new Date()).dateStr;
+  const day = pitAsOfDate ?? today;
+  if (!validTradingDate(day) || day > today) throw new Error('估值截止日期无效或晚于今天');
+  const inst = store.getInstrument(parsed.symbol);
+  if (/银行|证券|保险|多元金融|非银金融/.test(inst?.industry ?? '')) {
+    throw new Error('金融行业不适用当前通用现金流折现模型');
   }
-
-  const pitStatements = pitAsOfDate
-    ? filterPitFinancialStatements(statements, pitAsOfDate)
-    : statements;
+  if (!pitAsOfDate && store.getFinancialStatements(parsed.symbol).length === 0) {
+    await syncEastmoneyFinancialStatements(store, parsed.symbol);
+  }
+  const pitStatements = store.getFinancialStatements(parsed.symbol, day);
   if (pitStatements.length === 0) {
     throw new Error(`截至 ${pitAsOfDate ?? '当前'} 尚无已披露的 ${parsed.symbol} PIT 财报记录`);
   }
 
   const latest = pitStatements[0];
-  const { baseFcfCny, basisReportName, basisDisclosedDate } =
-    estimateAnnualizedFcfFromStatements(pitStatements);
-
+  if (/银行|证券|保险|信托/.test(latest.secName)) throw new Error('金融行业不适用当前通用现金流折现模型');
+  const notes: string[] = [];
+  if (pitAsOfDate) notes.push('按披露和修订日期重建，未认证当日已入库');
+  const { baseFcfCny, basisReportName, basisDisclosedDate } = overrides.baseFcfCny != null
+    ? { baseFcfCny: overrides.baseFcfCny, basisReportName: '手工现金流假设', basisDisclosedDate: latest.disclosedDate }
+    : estimateAnnualizedFcfFromStatements(pitStatements);
+  if (!Number.isFinite(baseFcfCny)) throw new Error('自由现金流无效');
+  const manual = Object.entries(overrides).filter(([, value]) => value != null);
+  if (manual.some(([, value]) => !Number.isFinite(value))) throw new Error('手工假设须为有限数值');
+  if (manual.length) notes.push('含手工假设，结果仅供敏感性分析');
   let currentPriceCny = overrides.currentPriceCny;
+  let priceAsOf: string | null = null;
+  let priceSource = currentPriceCny == null ? 'UNAVAILABLE' : 'MANUAL';
+  let priceReceivedAt: string | null = null;
   if (currentPriceCny === undefined) {
-    const latestPriceEntry = store.getLatestPricesMap()[parsed.symbol];
-    if (latestPriceEntry) {
-      currentPriceCny = latestPriceEntry.price;
-    } else {
-      const snapRes = await syncSnapshotWithFailover(store, parsed.symbol);
-      currentPriceCny = snapRes.snapshot?.lastPrice ?? null;
+    let mark = store.getPriceMarksAt(day)[parsed.symbol];
+    if (!mark && !pitAsOfDate && store.getCurrentMarket() === undefined) {
+      await syncSnapshotWithFailover(store, parsed.symbol);
+      mark = store.getPriceMarksAt(day)[parsed.symbol];
     }
+    currentPriceCny = mark?.price ?? null;
+    priceAsOf = mark?.eventTime ?? null;
+    priceSource = mark?.source ?? 'UNAVAILABLE';
+    priceReceivedAt = mark?.receivedAt ?? null;
+  } else if (currentPriceCny !== null && currentPriceCny <= 0) {
+    throw new Error('手工价格须大于零');
   }
+  if (currentPriceCny == null) notes.push('缺少有效报价，安全边际和逆向估值不可用');
+  else notes.push(priceAsOf ? priceSource + ' · 报价时间 ' + priceAsOf : '使用手工价格');
 
   const defaultShares =
     latest.estimatedShares && latest.estimatedShares > 0
       ? latest.estimatedShares
       : latest.totalEquityCny && latest.bpsCny && latest.bpsCny > 0
         ? Math.round(latest.totalEquityCny / latest.bpsCny)
-        : 1_000_000_000;
-
-  const defaultNetCash =
-    latest.monetaryFundsCny !== null && latest.totalLiabilitiesCny !== null
-      ? roundCnyCents(latest.monetaryFundsCny - latest.totalLiabilitiesCny)
-      : roundCnyCents(latest.monetaryFundsCny ?? 0);
+        : null;
+  const shares = overrides.sharesOutstanding ?? defaultShares;
+  if (!shares || !Number.isFinite(shares) || shares <= 0) throw new Error('缺少有效总股本，无法计算每股估值');
+  if (overrides.sharesOutstanding == null && !latest.estimatedShares) notes.push('股本由净资产和每股净资产推算');
+  let netCash = overrides.netCashCny;
+  if (netCash == null) {
+    if (latest.monetaryFundsCny == null || latest.totalLiabilitiesCny == null) throw new Error('净现金资料不足');
+    netCash = roundCnyCents(latest.monetaryFundsCny - latest.totalLiabilitiesCny);
+    notes.push('净现金以货币资金减总负债近似，含非付息负债');
+  }
 
   const assumptions: DcfAssumptionInput = {
     symbol: parsed.symbol,
     currentPriceCny: currentPriceCny ?? null,
     baseFcfCny: overrides.baseFcfCny ?? baseFcfCny,
-    netCashCny: overrides.netCashCny ?? defaultNetCash,
-    sharesOutstanding: overrides.sharesOutstanding ?? defaultShares,
+    netCashCny: netCash,
+    sharesOutstanding: shares,
     fcfGrowthRatePct: overrides.fcfGrowthRatePct ?? 8.0,
     waccPct: overrides.waccPct ?? 9.0,
     terminalGrowthPct: overrides.terminalGrowthPct ?? 2.5,
@@ -241,8 +272,9 @@ export async function runDcfForSymbol(
   };
 
   const valuation = computeDcfAndSensitivityValuation(assumptions);
-  const marketSnapshot = store.getLatestMarketSectorSnapshot();
-  const inst = store.getInstrument(parsed.symbol);
+  const lastBoard = pitAsOfDate ? null : store.getLatestMarketSectorSnapshot();
+  const marketSnapshot = lastBoard && lastBoard.tradeDate === store.expectedCloseDay() ? lastBoard : null;
+  if (marketSnapshot) notes.push('行业参照来自 ' + marketSnapshot.tradeDate + ' 收盘截面');
   const matchedSector =
     marketSnapshot?.allSectors.find((s) => inst?.industry && s.industry === inst.industry) ??
     marketSnapshot?.allSectors.find(
@@ -269,6 +301,10 @@ export async function runDcfForSymbol(
     valuation,
     reverseDcf,
     latestStatement: latest,
+    notes,
+    priceAsOf,
+    priceSource,
+    priceReceivedAt,
   };
 }
 
@@ -276,18 +312,46 @@ export function getLiveQuantScreener(
   store: InvestmentStore,
   requestedMode?: QuantLiveScreenerMode | null,
 ): QuantLiveScreenerReport {
-  const snapshot = store.getLatestMarketSectorSnapshot();
-  const dailyBasicBySymbol = store.listAllCachedDailyBasicMap();
+  // These scores require a completed session. Never treat a previous day's
+  // turnover or valuation multiples as observations for another close.
+  const lastBoard = store.getLatestMarketSectorSnapshot();
+  const expected = store.expectedCloseDay();
+  const snapshot = lastBoard && lastBoard.tradeDate === expected ? lastBoard : null;
+  const dailyBasicBySymbol = Object.fromEntries(Object.entries(store.listAllCachedDailyBasicMap())
+    .filter(([, metrics]) => metrics.tradeDate === snapshot?.tradeDate));
   const localBarSymbols = store.getSymbolsWithDailyBars(20);
   const localFinancialSymbols = store.getSymbolsWithFinancialStatements();
 
-  return runLiveMarketQuantScreener({
+  const report = runLiveMarketQuantScreener({
     snapshot,
     requestedMode: requestedMode ?? null,
     dailyBasicBySymbol,
     localBarSymbols,
     localFinancialSymbols,
   });
+  if (!snapshot) {
+    report.regimeGuidance = expected
+      ? 'UNAVAILABLE · 需要 ' + expected + ' 收盘截面，当前缓存 ' + (lastBoard?.tradeDate ?? '缺失')
+      : 'UNAVAILABLE · 交易日历未核实';
+    return report;
+  }
+  report.regimeGuidance = snapshot.tradeDate + ' 收盘评分 · ' + report.regimeGuidance;
+  if (report.candidates.some(c => !(c.close > 0))) {
+    const closes = new Map(store.radarDirectory().filter(r => r.day === snapshot.tradeDate)
+      .map(r => [r.symbol, r.close]));
+    report.candidates = report.candidates.filter(c => {
+      if (c.close > 0) return true;
+      const close = closes.get(c.symbol);
+      if (!close || close <= 0) return false;
+      c.close = close;
+      return true;
+    });
+  }
+  for (const pool of report.poolPresets) {
+    pool.label = pool.label.replaceAll('今日', snapshot.tradeDate + ' 收盘');
+    pool.description = pool.description.replaceAll('今日', snapshot.tradeDate + ' 收盘');
+  }
+  return report;
 }
 
 export async function syncUniverseAndRunFactorBacktest(
@@ -331,7 +395,7 @@ export async function syncUniverseAndRunFactorBacktest(
   );
 
   const barsBySymbol = store.getDailyBarsMap(dedupedSymbols, 'day', 'QFQ');
-  const financialsBySymbol = store.getFinancialStatementsMap(dedupedSymbols);
+  const financialsBySymbol = Object.fromEntries(dedupedSymbols.map((sym) => [sym, store.getStatementHistory(sym)]));
   const result = runPitFactorBacktest(barsBySymbol, financialsBySymbol, config);
 
   return {
@@ -384,14 +448,15 @@ export async function createOpportunityThesisCard(
   const secName = inst?.name ?? parsed.symbol;
 
   let intrinsic = input.intrinsicValuePerShareCny ?? null;
-  let current = input.currentPriceCny ?? store.getLatestPricesMap()[parsed.symbol]?.price ?? null;
+  let current = input.currentPriceCny;
+  if (current != null && (!Number.isFinite(current) || current <= 0)) throw new Error('估值参考价格无效');
   let valuationSummary = input.valuationSummary?.trim() || '';
 
   if (intrinsic === null || !valuationSummary) {
     try {
-      const dcf = await runDcfForSymbol(store, parsed.symbol);
+      const dcf = await runDcfForSymbol(store, parsed.symbol, {currentPriceCny: current});
       intrinsic = intrinsic ?? dcf.valuation.intrinsicValuePerShareCny;
-      current = current ?? dcf.valuation.currentPriceCny;
+      current = dcf.valuation.currentPriceCny;
       const pe = dcf.valuation.relativeMultiples.peStaticOrTtm;
       const mos = dcf.valuation.marginOfSafetyPct;
       valuationSummary =
@@ -403,6 +468,7 @@ export async function createOpportunityThesisCard(
     }
   }
 
+  if (current === undefined) current = store.getPriceMarksAt(getShanghaiParts(new Date()).dateStr)[parsed.symbol]?.price ?? null;
   const upsidePct =
     intrinsic !== null && current !== null && current > 0
       ? Number((((intrinsic - current) / current) * 100).toFixed(2))

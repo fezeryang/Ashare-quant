@@ -31,7 +31,11 @@ test('calculatePriceLimits enforces 10%, 20%, 30%, and 5% ST limits rounded to 0
   assert.equal(main.upperLimitPrice, 11.0);
   assert.equal(main.lowerLimitPrice, 9.0);
 
-  const st = calculatePriceLimits(10.0, 'SH_MAIN', 'ST');
+  for (const board of ['SH_MAIN', 'SZ_MAIN'] as const) {
+    assert.equal(calculatePriceLimits(10, board, 'ST', '2026-07-03').limitRatio, 0.05);
+    assert.equal(calculatePriceLimits(10, board, 'STAR_ST', '2026-07-06').limitRatio, 0.10);
+  }
+  const st = calculatePriceLimits(10.0, 'SH_MAIN', 'ST', '2026-07-03');
   assert.equal(st.upperLimitPrice, 10.5);
   assert.equal(st.lowerLimitPrice, 9.5);
 
@@ -77,6 +81,31 @@ function createValidShadowIntent(): OrderIntent {
     allowSimulatedExecution: true,
   };
 }
+
+test('single-order review includes minimum commission, transfer cost, slippage and post-cost equity', () => {
+  const base = {...createValidShadowIntent(), limitPrice: 10, prevClose: 10, quantity: 100,
+    availableCashCny: 1000, totalPortfolioEquityCny: 5000, existingPositionValueCny: 0, slippageBps: 10};
+  const short = evaluatePreTradeRisk(base);
+  assert.equal(short.approved, false);
+  assert.equal(short.estimatedOrderValueCny, 1000);
+  assert.equal(short.estimatedFeesCny, 5.01);
+  assert.equal(short.estimatedSlippageCny, 1);
+  assert.equal(short.projectedCashCny, -6.01);
+  assert.match(short.reasons.join(' '), /超过可用资金/);
+  const capped = evaluatePreTradeRisk({...base, availableCashCny: 5000, maxSinglePositionWeight: 0.2});
+  assert.equal(capped.approved, false);
+  assert.equal(capped.projectedWeight, 1000 / 4993.99);
+  const buffer = evaluatePreTradeRisk({...base, availableCashCny: 1500, minCashBufferPct: 10});
+  assert.equal(buffer.approved, false);
+  assert.match(buffer.reasons.join(' '), /最低现金缓冲/);
+  assert.equal(evaluatePreTradeRisk({...base, availableCashCny: 1506, minCashBufferPct: 10}).approved, true);
+  assert.equal(evaluatePreTradeRisk({...base, availableCashCny: 1006.01}).approved, true);
+  assert.equal(evaluatePreTradeRisk({...base, availableCashCny: 2000, limitPrice: 10.001}).approved, false);
+  const reduction = evaluatePreTradeRisk({...base, side: 'SELL', existingPositionValueCny: 1000,
+    sellableShares: 100, availableCashCny: 0, minCashBufferPct: 30});
+  assert.equal(reduction.approved, true);
+  assert.equal(reduction.projectedCashCny, 993.49);
+});
 
 test('evaluatePreTradeRisk approves compliant shadow buy and blocks M0/T+1/limit/lot/concentration breaches', () => {
   const ok = evaluatePreTradeRisk(createValidShadowIntent());

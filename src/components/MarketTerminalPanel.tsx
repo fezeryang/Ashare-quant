@@ -1,2213 +1,387 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {useAfterClose} from './MarketFeedStatus';
 import {
-  CandlestickSeries,
-  ColorType,
-  HistogramSeries,
-  LineSeries,
-  createChart,
-  createSeriesMarkers,
-  type IChartApi,
-  type ISeriesApi,
-  type ISeriesMarkersPluginApi,
-  type SeriesMarker,
-  type Time,
-} from 'lightweight-charts';
-import {
-  Activity,
-  AlertCircle,
-  BookmarkPlus,
-  ChevronDown,
-  ChevronUp,
-  ExternalLink,
-  GitCompareArrows,
-  Pause,
-  Play,
-  RefreshCw,
-  SkipBack,
-  SkipForward,
-  Star,
-  Trash2,
-  X,
+  BookmarkPlus, GitCompareArrows, PanelLeft, PanelRight, RefreshCw, Sparkles, Star, Trash2, X,
 } from 'lucide-react';
 import type {
-  AdjustmentType,
-  DailyBar,
-  LatencyBenchmarkReport,
-  MarketAnomalyItem,
-  MarketPanoramaBundle,
-  MarketTerminalBundle,
-  NormalizedCompareSeries,
-  StockFullDiagnosisSnapshot,
-  TerminalResearchContext,
-  TerminalWorkspacePreset,
-  Timeframe,
-  WatchlistInstrument,
+  MarketTerminalBundle, TerminalStep, NormalizedCompareSeries, StockFullDiagnosisSnapshot, TerminalResearchContext,
+  TerminalWorkspacePreset, Timeframe, WatchlistInstrument,
 } from '../domain/types';
-import { computeBollingerBands } from '../core/marketTerminalMath';
 import { tryNormalizeAShareSymbol } from '../core/ashareRules';
-
-import { StockSearchBar } from './StockSearchBar';
+import { authorizationDenied, lastCompletedSession, quoteStatus, selectBars, validateBundle, validateComparison, type TerminalRange, type TerminalView } from '../core/terminalChart';
 import { StockPredictiveCockpit } from './terminal/StockPredictiveCockpit';
+import { TerminalAudit } from './terminal/TerminalAudit';
+import { TerminalChart, percent, tone } from './terminal/TerminalChart';
+import {useLiveQuote} from './useLiveMarket';
+import { Directory, TerminalDetails, localTime, number, request } from './terminal/TerminalSides';
+import './terminal/terminal.css';
+import {assessWindow, streamTerminal,type ClosingBoard} from '../core/marketReading';
+import {SourceTrace, PathPanel, Evidence} from './terminal/MarketReading';
+import {StockImpactPanel} from './StockImpact';
+import {MinuteChart,modeLabel,modes} from './MinuteChart';
 
-function computeSmaPoints(bars: readonly DailyBar[], period: number): Array<{ time: Time; value: number }> {
-  if (bars.length < period) return [];
-  const out: Array<{ time: Time; value: number }> = [];
-  let rolling = 0;
-  for (let i = 0; i < bars.length; i++) {
-    rolling += bars[i].close;
-    if (i >= period) {
-      rolling -= bars[i - period].close;
-    }
-    if (i >= period - 1) {
-      out.push({
-        time: bars[i].date as Time,
-        value: Number((rolling / period).toFixed(2)),
-      });
-    }
-  }
-  return out;
-}
-
-const COMPARE_PALETTE = ['#0284c7', '#dc2626', '#16a34a', '#9333ea'];
-
-type BoardFilter = 'ALL' | 'WATCHLIST' | 'SH_MAIN' | 'SZ_MAIN' | 'CHINEXT' | 'STAR' | 'BSE';
-
-const BOARD_FILTER_OPTIONS: Array<{ id: BoardFilter; label: string }> = [
-  { id: 'ALL', label: '全部' },
-  { id: 'WATCHLIST', label: '自选' },
-  { id: 'SH_MAIN', label: '沪主' },
-  { id: 'SZ_MAIN', label: '深主' },
-  { id: 'CHINEXT', label: '创业板' },
-  { id: 'STAR', label: '科创板' },
-  { id: 'BSE', label: '北交所' },
-];
-
-interface MarketTerminalPanelProps {
+type Props = Partial<TerminalView> & {
   darkMode: boolean;
+  closingBoard?:ClosingBoard;
+  minute?:string;
+  minuteDate?:string;
+  onMinuteDate?:(date?:string)=>void;
+  onMinute?:(v:string)=>void;
   sessionLabel?: string;
   requestedSymbol?: string;
   requestNonce?: number;
   tushareConfigured?: boolean;
   onSymbolChange?: (symbol: string) => void;
+  onEvidence?:(hash:string)=>void;
+  onDisclosure?:(id:string)=>void;
+  onScanSelect?:(symbol:string,range?:TerminalRange)=>void;
   onNavigateToIntelligence?: (context: TerminalResearchContext) => void;
   onNavigateToStockForecast?: (symbol: string) => void;
   onNavigateToMarketSector?: (sector?: string) => void;
   onNavigateToQuant?: (symbol: string) => void;
-}
-
-export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
-  darkMode,
-  sessionLabel,
-  requestedSymbol,
-  requestNonce = 0,
-  tushareConfigured = false,
-  onSymbolChange,
-  onNavigateToIntelligence,
-  onNavigateToStockForecast,
-  onNavigateToMarketSector,
-  onNavigateToQuant,
-}) => {
-  const [instruments, setInstruments] = useState<WatchlistInstrument[]>([]);
-  const [totalInstrumentsCount, setTotalInstrumentsCount] = useState<number | null>(null);
-  const [boardFilter, setBoardFilter] = useState<BoardFilter>('ALL');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [sidebarSearching, setSidebarSearching] = useState(false);
-  const [syncingDirectory, setSyncingDirectory] = useState(false);
-  const [selectedSymbol, setSelectedSymbol] = useState(requestedSymbol || '600519.SH');
-  const [timeframe, setTimeframe] = useState<Timeframe>('day');
-  const [adjustment, setAdjustment] = useState<AdjustmentType>('QFQ');
-  const [subView, setSubView] = useState<'chart' | 'diagnosis' | 'replay' | 'scanner'>('chart');
-
-  const [bundle, setBundle] = useState<MarketTerminalBundle | null>(null);
-  const [diagnosis, setDiagnosis] = useState<StockFullDiagnosisSnapshot | null>(null);
-  const [diagnosisLoading, setDiagnosisLoading] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  // Replay state
-  const [replayIndex, setReplayIndex] = useState(0);
-  const [replaying, setReplaying] = useState(false);
-
-  // Anomaly scanner & local latency benchmark state
-  const [scannerLoading, setScannerLoading] = useState(false);
-  const [scannerError, setScannerError] = useState<string | null>(null);
-  const [scanResult, setScanResult] = useState<{
-    scannedAt: string;
-    symbols: string[];
-    anomalies: MarketAnomalyItem[];
-    benchmark: LatencyBenchmarkReport;
-    syncSummary: { requestedSync: boolean; syncedQuotes: number; syncedBars: number };
-  } | null>(null);
-
-  const [showMa5, setShowMa5] = useState(true);
-  const [showMa20, setShowMa20] = useState(true);
-  const [showMa60, setShowMa60] = useState(false);
-  const [showBoll, setShowBoll] = useState(false);
-  const [panorama, setPanorama] = useState<MarketPanoramaBundle | null>(null);
-  const [showIndustryStrip, setShowIndustryStrip] = useState(false);
-
-  // Multi-symbol comparison state
-  const [compareInput, setCompareInput] = useState('');
-  const [compareSymbols, setCompareSymbols] = useState<string[]>([]);
-  const [compareSeries, setCompareSeries] = useState<NormalizedCompareSeries[]>([]);
-  const [compareLoading, setCompareLoading] = useState(false);
-
-  // Saved Workspace Presets
-  const [workspaces, setWorkspaces] = useState<TerminalWorkspacePreset[]>([]);
-  const [workspaceNameInput, setWorkspaceNameInput] = useState('');
-  const [savingWorkspace, setSavingWorkspace] = useState(false);
-
-  const chartContainerRef = useRef<HTMLDivElement | null>(null);
-  const chartRef = useRef<IChartApi | null>(null);
-  const candleSeriesRef = useRef<ISeriesApi<'Candlestick', Time> | null>(null);
-  const volumeSeriesRef = useRef<ISeriesApi<'Histogram', Time> | null>(null);
-  const ma5SeriesRef = useRef<ISeriesApi<'Line', Time> | null>(null);
-  const ma20SeriesRef = useRef<ISeriesApi<'Line', Time> | null>(null);
-  const ma60SeriesRef = useRef<ISeriesApi<'Line', Time> | null>(null);
-  const bollUpperRef = useRef<ISeriesApi<'Line', Time> | null>(null);
-  const bollMidRef = useRef<ISeriesApi<'Line', Time> | null>(null);
-  const bollLowerRef = useRef<ISeriesApi<'Line', Time> | null>(null);
-  const compareSeriesRefs = useRef<Array<ISeriesApi<'Line', Time>>>([]);
-  const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
-
-  const runAnomalyScan = async (withSync = false) => {
-    setScannerLoading(true);
-    setScannerError(null);
-    try {
-      const res = await fetch('/api/m7/anomalies', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          syncSnapshots: withSync,
-          syncBars: withSync,
-          iterations: 40,
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
-      setScanResult(json);
-    } catch (err) {
-      setScannerError(err instanceof Error ? err.message : '异动扫描失败');
-    } finally {
-      setScannerLoading(false);
-    }
-  };
-
-  const loadInstruments = async (q = '', filter: BoardFilter = boardFilter) => {
-    try {
-      const trimmed = q.trim();
-      if (trimmed) {
-        setSidebarSearching(true);
-        const res = await fetch(
-          `/api/terminal/search?q=${encodeURIComponent(trimmed)}&limit=40`,
-        );
-        if (!res.ok) return;
-        const data = (await res.json()) as {
-          results: WatchlistInstrument[];
-          totalCachedInstruments?: number;
-        };
-        setInstruments(data.results ?? []);
-        if (typeof data.totalCachedInstruments === 'number') {
-          setTotalInstrumentsCount(data.totalCachedInstruments);
-        }
-        return;
-      }
-
-      const params = new URLSearchParams();
-      if (filter === 'WATCHLIST') {
-        params.set('watchlistOnly', '1');
-      } else if (filter !== 'ALL') {
-        params.set('board', filter);
-      }
-      const qs = params.toString();
-      const res = await fetch(qs ? `/api/terminal/instruments?${qs}` : '/api/terminal/instruments');
-      if (!res.ok) return;
-      const data = (await res.json()) as {
-        instruments: WatchlistInstrument[];
-        totalCount?: number;
-      };
-      setInstruments(data.instruments);
-      if (typeof data.totalCount === 'number') {
-        setTotalInstrumentsCount(data.totalCount);
-      }
-    } catch {
-      // ignore transient list error
-    } finally {
-      setSidebarSearching(false);
-    }
-  };
-
-  const loadPanorama = async () => {
-    try {
-      const res = await fetch('/api/terminal/panorama');
-      if (!res.ok) return;
-      const data = (await res.json()) as MarketPanoramaBundle;
-      setPanorama(data);
-    } catch {
-      // ignore transient error
-    }
-  };
-
-  const loadWorkspaces = async () => {
-    try {
-      const res = await fetch('/api/terminal/workspaces');
-      if (!res.ok) return;
-      const data = (await res.json()) as { workspaces?: TerminalWorkspacePreset[] };
-      if (data.workspaces) setWorkspaces(data.workspaces);
-    } catch {
-      // ignore transient error
-    }
-  };
-
-  const loadCompareSeries = async (
-    primarySym: string,
-    extraSyms: readonly string[],
-    tf: Timeframe,
-    adj: AdjustmentType,
-  ) => {
-    const cleanExtras = extraSyms.filter((s) => s !== primarySym);
-    if (cleanExtras.length === 0) {
-      setCompareSeries([]);
-      return;
-    }
-    setCompareLoading(true);
-    try {
-      const list = [primarySym, ...cleanExtras].slice(0, 4);
-      const res = await fetch(
-        `/api/terminal/compare?symbols=${encodeURIComponent(list.join(','))}&timeframe=${tf}&adjustment=${adj}`,
-      );
-      if (!res.ok) return;
-      const data = (await res.json()) as { series?: NormalizedCompareSeries[] };
-      setCompareSeries(data.series ?? []);
-    } catch {
-      // ignore transient compare error
-    } finally {
-      setCompareLoading(false);
-    }
-  };
-
-  const loadStockDiagnosis = async (sym: string, autoSync = false) => {
-    setDiagnosisLoading(true);
-    try {
-      const res = await fetch(
-        `/api/terminal/stock-diagnosis?symbol=${encodeURIComponent(sym)}${autoSync ? '&sync=1' : ''}`,
-      );
-      if (!res.ok) return;
-      const data = (await res.json()) as { diagnosis?: StockFullDiagnosisSnapshot };
-      if (data.diagnosis) setDiagnosis(data.diagnosis);
-    } catch {
-      // ignore transient diagnosis fetch failure
-    } finally {
-      setDiagnosisLoading(false);
-    }
-  };
-
-  const syncMarket = async (sym: string, tf: Timeframe, adj: AdjustmentType) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch(
-        `/api/terminal/sync?symbol=${encodeURIComponent(sym)}&timeframe=${tf}&adjustment=${adj}`,
-      );
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || `HTTP ${res.status}`);
-      }
-      const typed = data as MarketTerminalBundle;
-      setBundle(typed);
-      setSelectedSymbol(typed.symbol);
-      onSymbolChange?.(typed.symbol);
-      setReplayIndex(Math.max(0, typed.replayTicks.length - 1));
-      setReplaying(false);
-      await Promise.all([
-        loadInstruments(searchQuery),
-        loadPanorama(),
-        loadStockDiagnosis(typed.symbol),
-      ]);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '行情同步失败');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    void loadInstruments();
-    void loadPanorama();
-    void loadWorkspaces();
-    void syncMarket(requestedSymbol || '600519.SH', 'day', 'QFQ');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Re-fetch multi-symbol comparison when symbols, timeframe, or adjustment change
-  useEffect(() => {
-    if (compareSymbols.length > 0) {
-      void loadCompareSeries(selectedSymbol, compareSymbols, timeframe, adjustment);
-    } else {
-      setCompareSeries([]);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedSymbol, compareSymbols, timeframe, adjustment]);
-
-  // Respond to global header stock search selections
-  useEffect(() => {
-    if (requestNonce > 0 && requestedSymbol) {
-      void syncMarket(requestedSymbol, timeframe, adjustment);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [requestNonce, requestedSymbol]);
-
-  // Debounced server-side broker search & board filter
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      void loadInstruments(searchQuery, boardFilter);
-    }, searchQuery.trim() ? 220 : 0);
-    return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchQuery, boardFilter]);
-
-  const handleToggleWatchlist = async (
-    sym: string,
-    currentInWatchlist: boolean,
-    name?: string,
-  ) => {
-    try {
-      const res = await fetch('/api/terminal/watchlist', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ symbol: sym, name, inWatchlist: !currentInWatchlist }),
-      });
-      if (res.ok) {
-        await loadInstruments(searchQuery);
-      }
-    } catch {
-      // ignore
-    }
-  };
-
-  const handleSyncTushareDirectory = async () => {
-    setSyncingDirectory(true);
-    setError(null);
-    try {
-      const res = await fetch('/api/tushare/sync-directory', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ backgroundRetry: false }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || `HTTP ${res.status}`);
-      }
-      await loadInstruments(searchQuery);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Tushare 码表同步失败');
-    } finally {
-      setSyncingDirectory(false);
-    }
-  };
-
-  const handleSaveWorkspace = async () => {
-    const trimmed = workspaceNameInput.trim() || `${activeInstrument?.name || selectedSymbol} 方案`;
-    setSavingWorkspace(true);
-    try {
-      const res = await fetch('/api/terminal/workspaces', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: trimmed,
-          symbol: selectedSymbol,
-          timeframe,
-          adjustment,
-          boardFilter,
-          compareSymbols,
-          indicators: { ma5: showMa5, ma20: showMa20, ma60: showMa60, boll: showBoll },
-        }),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as { workspaces?: TerminalWorkspacePreset[] };
-        if (data.workspaces) setWorkspaces(data.workspaces);
-        setWorkspaceNameInput('');
-      }
-    } finally {
-      setSavingWorkspace(false);
-    }
-  };
-
-  const handleLoadWorkspace = (ws: TerminalWorkspacePreset) => {
-    setTimeframe(ws.timeframe);
-    setAdjustment(ws.adjustment);
-    const validBoard = BOARD_FILTER_OPTIONS.some((o) => o.id === ws.boardFilter)
-      ? (ws.boardFilter as BoardFilter)
-      : 'ALL';
-    setBoardFilter(validBoard);
-    setShowMa5(ws.indicators.ma5);
-    setShowMa20(ws.indicators.ma20);
-    setShowMa60(ws.indicators.ma60);
-    setShowBoll(ws.indicators.boll);
-    setCompareSymbols(ws.compareSymbols.filter((s) => s !== ws.symbol));
-    setSubView('chart');
-    void syncMarket(ws.symbol, ws.timeframe, ws.adjustment);
-  };
-
-  const handleDeleteWorkspace = async (id: string) => {
-    const res = await fetch(`/api/terminal/workspaces/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-    });
-    if (res.ok) {
-      const data = (await res.json()) as { workspaces?: TerminalWorkspacePreset[] };
-      if (data.workspaces) setWorkspaces(data.workspaces);
-    }
-  };
-
-  const handleAddCompareSymbol = (raw?: string) => {
-    const candidate = tryNormalizeAShareSymbol(raw ?? compareInput);
-    if (!candidate || candidate === selectedSymbol) return;
-    if (!compareSymbols.includes(candidate) && compareSymbols.length < 3) {
-      setCompareSymbols((prev) => [...prev, candidate]);
-    }
-    setCompareInput('');
-  };
-
-  // Initialize Lightweight Charts once
-  useEffect(() => {
-    const container = chartContainerRef.current;
-    if (!container || subView !== 'chart') return;
-
-    const chart = createChart(container, {
-      width: container.clientWidth,
-      height: 390,
-      layout: {
-        background: { type: ColorType.Solid, color: darkMode ? '#0f172a' : '#ffffff' },
-        textColor: darkMode ? '#cbd5e1' : '#334155',
-      },
-      grid: {
-        vertLines: { color: darkMode ? '#1e293b' : '#f1f5f9' },
-        horzLines: { color: darkMode ? '#1e293b' : '#f1f5f9' },
-      },
-      rightPriceScale: {
-        borderColor: darkMode ? '#334155' : '#e2e8f0',
-      },
-      timeScale: {
-        borderColor: darkMode ? '#334155' : '#e2e8f0',
-        timeVisible: false,
-      },
-      crosshair: {
-        mode: 1,
-      },
-    });
-
-    const candleSeries = chart.addSeries(CandlestickSeries, {
-      upColor: '#dc2626',
-      downColor: '#16a34a',
-      borderVisible: false,
-      wickUpColor: '#dc2626',
-      wickDownColor: '#16a34a',
-    });
-    candleSeries.priceScale().applyOptions({
-      scaleMargins: { top: 0.08, bottom: 0.26 },
-    });
-
-    const volumeSeries = chart.addSeries(HistogramSeries, {
-      priceFormat: { type: 'volume' },
-      priceScaleId: '',
-    });
-    volumeSeries.priceScale().applyOptions({
-      scaleMargins: { top: 0.78, bottom: 0 },
-    });
-
-    const markersPlugin = createSeriesMarkers(candleSeries, []);
-
-    const ma5Series = chart.addSeries(LineSeries, {
-      color: '#f59e0b',
-      lineWidth: 1,
-      priceLineVisible: false,
-      lastValueVisible: false,
-      title: 'MA5',
-    });
-    const ma20Series = chart.addSeries(LineSeries, {
-      color: '#0284c7',
-      lineWidth: 1,
-      priceLineVisible: false,
-      lastValueVisible: false,
-      title: 'MA20',
-    });
-    const ma60Series = chart.addSeries(LineSeries, {
-      color: '#8b5cf6',
-      lineWidth: 1,
-      priceLineVisible: false,
-      lastValueVisible: false,
-      title: 'MA60',
-    });
-    const bollUpper = chart.addSeries(LineSeries, {
-      color: '#e11d48',
-      lineWidth: 1,
-      lineStyle: 2,
-      priceLineVisible: false,
-      lastValueVisible: false,
-      title: 'BOLL_UP',
-    });
-    const bollMid = chart.addSeries(LineSeries, {
-      color: '#64748b',
-      lineWidth: 1,
-      lineStyle: 2,
-      priceLineVisible: false,
-      lastValueVisible: false,
-      title: 'BOLL_MID',
-    });
-    const bollLower = chart.addSeries(LineSeries, {
-      color: '#059669',
-      lineWidth: 1,
-      lineStyle: 2,
-      priceLineVisible: false,
-      lastValueVisible: false,
-      title: 'BOLL_LOW',
-    });
-
-    const compareLines = COMPARE_PALETTE.map((color) =>
-      chart.addSeries(LineSeries, {
-        color,
-        lineWidth: 2,
-        priceLineVisible: false,
-        lastValueVisible: true,
-        priceFormat: {
-          type: 'custom',
-          formatter: (v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(2)}%`,
-        },
-      }),
-    );
-
-    chartRef.current = chart;
-    candleSeriesRef.current = candleSeries;
-    volumeSeriesRef.current = volumeSeries;
-    ma5SeriesRef.current = ma5Series;
-    ma20SeriesRef.current = ma20Series;
-    ma60SeriesRef.current = ma60Series;
-    bollUpperRef.current = bollUpper;
-    bollMidRef.current = bollMid;
-    bollLowerRef.current = bollLower;
-    compareSeriesRefs.current = compareLines;
-    markersPluginRef.current = markersPlugin;
-
-    const ro = new ResizeObserver((entries) => {
-      if (entries[0] && chartRef.current) {
-        chartRef.current.applyOptions({ width: entries[0].contentRect.width });
-      }
-    });
-    ro.observe(container);
-
-    return () => {
-      ro.disconnect();
-      markersPlugin.detach();
-      chart.remove();
-      chartRef.current = null;
-      candleSeriesRef.current = null;
-      volumeSeriesRef.current = null;
-      ma5SeriesRef.current = null;
-      ma20SeriesRef.current = null;
-      ma60SeriesRef.current = null;
-      bollUpperRef.current = null;
-      bollMidRef.current = null;
-      bollLowerRef.current = null;
-      compareSeriesRefs.current = [];
-      markersPluginRef.current = null;
-    };
-  }, [subView]);
-
-  // Sync theme options on chart
-  useEffect(() => {
-    if (!chartRef.current) return;
-    chartRef.current.applyOptions({
-      layout: {
-        background: { type: ColorType.Solid, color: darkMode ? '#0f172a' : '#ffffff' },
-        textColor: darkMode ? '#cbd5e1' : '#334155',
-      },
-      grid: {
-        vertLines: { color: darkMode ? '#1e293b' : '#f1f5f9' },
-        horzLines: { color: darkMode ? '#1e293b' : '#f1f5f9' },
-      },
-      rightPriceScale: {
-        borderColor: darkMode ? '#334155' : '#e2e8f0',
-      },
-      timeScale: {
-        borderColor: darkMode ? '#334155' : '#e2e8f0',
-      },
-    });
-  }, [darkMode]);
-
-  // Populate candlestick + indicators OR multi-symbol normalized comparison mode
-  useEffect(() => {
-    if (!bundle || !candleSeriesRef.current || !volumeSeriesRef.current) return;
-
-    const inCompareMode = compareSymbols.length > 0 && compareSeries.length > 0;
-
-    if (inCompareMode) {
-      chartRef.current?.applyOptions({
-        localization: {
-          priceFormatter: (v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(2)}%`,
-        },
-      });
-      candleSeriesRef.current.setData([]);
-      volumeSeriesRef.current.setData([]);
-      ma5SeriesRef.current?.setData([]);
-      ma20SeriesRef.current?.setData([]);
-      ma60SeriesRef.current?.setData([]);
-      bollUpperRef.current?.setData([]);
-      bollMidRef.current?.setData([]);
-      bollLowerRef.current?.setData([]);
-      markersPluginRef.current?.setMarkers([]);
-
-      compareSeriesRefs.current.forEach((lineSeries, idx) => {
-        const s = compareSeries[idx];
-        if (!s) {
-          lineSeries.setData([]);
-          lineSeries.applyOptions({ title: '' });
-          return;
-        }
-        lineSeries.applyOptions({ title: `${s.name} (${s.symbol})` });
-        lineSeries.setData(
-          s.points.map((p) => ({
-            time: p.time as Time,
-            value: p.value,
-          })),
-        );
-      });
-
-      chartRef.current?.timeScale().fitContent();
-      return;
-    }
-
-    // Standard single-symbol Candlestick + Volume + Indicators mode
-    chartRef.current?.applyOptions({
-      localization: {
-        priceFormatter: (v: number) => v.toFixed(2),
-      },
-    });
-    compareSeriesRefs.current.forEach((lineSeries) => {
-      lineSeries.setData([]);
-      lineSeries.applyOptions({ title: '' });
-    });
-
-    const candleData = bundle.bars.map((b) => ({
-      time: b.date as Time,
-      open: b.open,
-      high: b.high,
-      low: b.low,
-      close: b.close,
-    }));
-
-    const volumeData = bundle.bars.map((b) => ({
-      time: b.date as Time,
-      value: b.volumeLots,
-      color: b.close >= b.open ? 'rgba(220, 38, 38, 0.45)' : 'rgba(22, 163, 74, 0.45)',
-    }));
-
-    candleSeriesRef.current.setData(candleData);
-    volumeSeriesRef.current.setData(volumeData);
-
-    ma5SeriesRef.current?.setData(showMa5 ? computeSmaPoints(bundle.bars, 5) : []);
-    ma20SeriesRef.current?.setData(showMa20 ? computeSmaPoints(bundle.bars, 20) : []);
-    ma60SeriesRef.current?.setData(showMa60 ? computeSmaPoints(bundle.bars, 60) : []);
-
-    if (showBoll) {
-      const boll = computeBollingerBands(bundle.bars, 20, 2);
-      bollUpperRef.current?.setData(boll.map((p) => ({ time: p.time as Time, value: p.upper })));
-      bollMidRef.current?.setData(boll.map((p) => ({ time: p.time as Time, value: p.middle })));
-      bollLowerRef.current?.setData(boll.map((p) => ({ time: p.time as Time, value: p.lower })));
-    } else {
-      bollUpperRef.current?.setData([]);
-      bollMidRef.current?.setData([]);
-      bollLowerRef.current?.setData([]);
-    }
-
-    // Map CNINFO announcement disclosure dates to trading bar dates
-    if (markersPluginRef.current && bundle.bars.length > 0) {
-      const barDateSet = new Set(bundle.bars.map((b) => b.date));
-      const markers: SeriesMarker<Time>[] = [];
-      const seenDates = new Set<string>();
-      for (const ann of bundle.announcements) {
-        const d = ann.disclosedTime.slice(0, 10);
-        if (barDateSet.has(d) && !seenDates.has(d)) {
-          seenDates.add(d);
-          markers.push({
-            time: d as Time,
-            position: 'aboveBar',
-            color: '#0284c7',
-            shape: 'arrowDown',
-            text: '公告',
-          });
-        }
-      }
-      markers.sort((a, b) => String(a.time).localeCompare(String(b.time)));
-      markersPluginRef.current.setMarkers(markers);
-    }
-
-    chartRef.current?.timeScale().fitContent();
-  }, [bundle, subView, showMa5, showMa20, showMa60, showBoll, compareSymbols, compareSeries]);
-
-  // Replay timer
-  useEffect(() => {
-    if (!replaying || !bundle || bundle.replayTicks.length === 0) return;
-    const timer = setInterval(() => {
-      setReplayIndex((prev) => {
-        if (prev + 1 >= bundle.replayTicks.length) {
-          setReplaying(false);
-          return prev;
-        }
-        return prev + 1;
-      });
-    }, 800);
-    return () => clearInterval(timer);
-  }, [replaying, bundle]);
-
-  const filteredInstruments = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return instruments;
-    // Server already ranked Smartbox + SQLite matches; return directly or keep safe order
-    return instruments;
-  }, [instruments, searchQuery]);
-
-  const activeInstrument = bundle?.instrument ?? instruments.find((i) => i.symbol === selectedSymbol);
-  const snap = bundle?.snapshot;
-  const dailyBasic = bundle?.dailyBasic ?? null;
-  const activeReplayTick =
-    bundle && bundle.replayTicks.length > 0
-      ? bundle.replayTicks[Math.min(replayIndex, bundle.replayTicks.length - 1)]
-      : null;
-
-  return (
-    <div className="space-y-6">
-      <div className="flex flex-col gap-3 border-b border-slate-200 pb-5 dark:border-slate-800 lg:flex-row lg:items-end lg:justify-between">
-        <div>
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            真实行情终端 · SQLite 本地持久化 · 市场状态：{sessionLabel || 'Asia/Shanghai'}
-          </p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
-            A 股行情终端与市场回放工作区
-          </h1>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <StockSearchBar
-            className="w-72 sm:w-80"
-            selectedSymbol={selectedSymbol}
-            ariaLabel="搜索任意 A 股并查看行情与 K 线"
-            placeholder="搜代码 / 名称 / 拼音 (如 海康威视、002415、byd)"
-            onSelectSymbol={(sym) => void syncMarket(sym, timeframe, adjustment)}
-            onWatchlistChanged={() => void loadInstruments(searchQuery)}
-          />
-          <button
-            type="button"
-            disabled={loading}
-            onClick={() => void syncMarket(selectedSymbol, timeframe, adjustment)}
-            className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-800 disabled:opacity-60 dark:bg-sky-600 dark:hover:bg-sky-500"
-          >
-            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
-            <span>{loading ? '同步中...' : '同步真实行情'}</span>
-          </button>
-        </div>
-      </div>
-
-      {error && (
-        <div className="flex items-center gap-2 rounded-lg border border-rose-300 bg-rose-50 p-4 text-sm text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
-          <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>{error}</span>
-        </div>
-      )}
-
-      {bundle?.failoverUsed && (
-        <div className="flex items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
-          <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>故障切换记录：{bundle.failoverReason}</span>
-        </div>
-      )}
-
-      {/* Workspace Presets Toolbar */}
-      <section
-        aria-label="终端工作区预设"
-        className="flex flex-col gap-2.5 rounded-lg border border-slate-200 bg-white px-4 py-2.5 dark:border-slate-800 dark:bg-slate-900 lg:flex-row lg:items-center lg:justify-between"
-      >
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="font-medium text-slate-700 dark:text-slate-300">工作区预设：</span>
-          {workspaces.length === 0 ? (
-            <span className="text-slate-400 dark:text-slate-500">暂无已保存方案</span>
-          ) : (
-            workspaces.map((ws) => (
-              <div
-                key={ws.id}
-                className="inline-flex items-center rounded border border-slate-200 bg-slate-50 text-xs dark:border-slate-700 dark:bg-slate-800/80"
-              >
-                <button
-                  type="button"
-                  onClick={() => handleLoadWorkspace(ws)}
-                  className="px-2.5 py-1 font-medium text-slate-700 hover:text-sky-700 dark:text-slate-200 dark:hover:text-sky-300"
-                  title={`${ws.symbol} · ${ws.timeframe} · ${ws.adjustment}`}
-                >
-                  {ws.name}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleDeleteWorkspace(ws.id)}
-                  aria-label={`删除工作区 ${ws.name}`}
-                  className="border-l border-slate-200 px-1.5 py-1 text-slate-400 hover:text-rose-600 dark:border-slate-700 dark:hover:text-rose-400"
-                >
-                  <Trash2 className="h-3 w-3" aria-hidden="true" />
-                </button>
-              </div>
-            ))
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <label htmlFor="workspace-name-input" className="sr-only">
-            工作区名称
-          </label>
-          <input
-            id="workspace-name-input"
-            type="text"
-            value={workspaceNameInput}
-            onChange={(e) => setWorkspaceNameInput(e.target.value)}
-            placeholder="输入方案名称（如 茅台周线复权）..."
-            className="w-48 rounded border border-slate-300 bg-slate-50 px-2.5 py-1 text-xs text-slate-900 focus:border-sky-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-          />
-          <button
-            type="button"
-            disabled={savingWorkspace}
-            onClick={() => void handleSaveWorkspace()}
-            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-          >
-            <BookmarkPlus className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{savingWorkspace ? '保存中...' : '保存当前布局'}</span>
-          </button>
-        </div>
-      </section>
-
-      {/* Major A-Share Indices Panorama */}
-      {panorama && panorama.indices.length > 0 && (
-        <section aria-label="A 股主要指数全景">
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-            {panorama.indices.map((idx) => {
-              const isSelectedIdx = selectedSymbol === idx.symbol;
-              const isUp = (idx.changePct ?? 0) >= 0;
-              return (
-                <button
-                  key={idx.symbol}
-                  type="button"
-                  onClick={() => {
-                    setSubView('chart');
-                    void syncMarket(idx.symbol, timeframe, adjustment);
-                  }}
-                  className={`rounded-lg border px-3.5 py-2.5 text-left transition-colors ${
-                    isSelectedIdx
-                      ? 'border-sky-500 bg-sky-50/50 dark:border-sky-500 dark:bg-sky-950/30'
-                      : 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-slate-700'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
-                      {idx.name}
-                    </span>
-                    <span className="font-mono text-[10px] text-slate-400 dark:text-slate-500">
-                      {idx.symbol}
-                    </span>
-                  </div>
-                  <div className="mt-1.5 flex items-baseline justify-between gap-2 font-mono tabular-nums">
-                    <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                      {idx.lastPrice !== null ? idx.lastPrice.toFixed(2) : 'UNAVAILABLE'}
-                    </span>
-                    <span
-                      className={`text-xs font-medium ${
-                        idx.changePct === null
-                          ? 'text-slate-400'
-                          : isUp
-                            ? 'text-rose-600 dark:text-rose-400'
-                            : 'text-emerald-600 dark:text-emerald-400'
-                      }`}
-                    >
-                      {idx.changePct !== null
-                        ? `${idx.changePct >= 0 ? '+' : ''}${idx.changePct.toFixed(2)}%`
-                        : 'UNAVAILABLE'}
-                    </span>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {/* Cached Market Breadth, Limit-Up/Down Counts & Tushare Industry Breakdown */}
-      {panorama?.breadth && (
-        <section
-          aria-label="已缓存证券池市场宽度与行业分布"
-          className="rounded-lg border border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-slate-900"
-        >
-          <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-              <span className="font-semibold text-slate-900 dark:text-slate-100">
-                证券池实测市场宽度
-              </span>
-              <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                已缓存 {panorama.breadth.cachedWithQuote} / {panorama.breadth.totalUniverse} 标的
-                {panorama.breadth.missingQuoteCount > 0
-                  ? `（缺价 ${panorama.breadth.missingQuoteCount} 只未参与）`
-                  : ''}
-              </span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 font-mono text-xs tabular-nums">
-              <span className="text-rose-600 dark:text-rose-400">
-                上涨 {panorama.breadth.advancingCount}
-              </span>
-              <span className="text-emerald-600 dark:text-emerald-400">
-                下跌 {panorama.breadth.decliningCount}
-              </span>
-              <span className="text-slate-500 dark:text-slate-400">
-                平盘 {panorama.breadth.flatCount}
-              </span>
-              <span className="text-rose-700 dark:text-rose-300">
-                触及涨停 {panorama.breadth.boardLimitUpCount}
-              </span>
-              <span className="text-emerald-700 dark:text-emerald-300">
-                触及跌停 {panorama.breadth.boardLimitDownCount}
-              </span>
-              <span className="text-slate-700 dark:text-slate-300">
-                实测成交额{' '}
-                {panorama.breadth.totalCachedTurnoverCny > 0
-                  ? `${(panorama.breadth.totalCachedTurnoverCny / 1e8).toFixed(2)}亿`
-                  : 'UNAVAILABLE'}
-              </span>
-              <span className="text-slate-700 dark:text-slate-300">
-                均涨跌{' '}
-                {panorama.breadth.avgChangePct !== null
-                  ? `${panorama.breadth.avgChangePct >= 0 ? '+' : ''}${panorama.breadth.avgChangePct.toFixed(2)}%`
-                  : 'UNAVAILABLE'}
-              </span>
-              <span className="text-slate-600 dark:text-slate-400">
-                中位数{' '}
-                {panorama.breadth.medianChangePct !== null
-                  ? `${panorama.breadth.medianChangePct >= 0 ? '+' : ''}${panorama.breadth.medianChangePct.toFixed(2)}%`
-                  : 'UNAVAILABLE'}
-              </span>
-              {panorama.industryBreakdown.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setShowIndustryStrip((v) => !v)}
-                  className="inline-flex items-center gap-1 font-sans text-xs font-medium text-sky-700 hover:underline dark:text-sky-400"
-                >
-                  <span>行业分布 ({panorama.industryBreakdown.length})</span>
-                  {showIndustryStrip ? (
-                    <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-                  ) : (
-                    <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                  )}
-                </button>
-              )}
-            </div>
-          </div>
-
-          {panorama.breadth.cachedWithQuote > 0 && (
-            <div className="mt-2 flex h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
-              <div
-                style={{
-                  width: `${(panorama.breadth.advancingCount / panorama.breadth.cachedWithQuote) * 100}%`,
-                }}
-                className="bg-rose-500"
-                title={`上涨 ${panorama.breadth.advancingCount}`}
-              />
-              <div
-                style={{
-                  width: `${(panorama.breadth.flatCount / panorama.breadth.cachedWithQuote) * 100}%`,
-                }}
-                className="bg-slate-400"
-                title={`平盘 ${panorama.breadth.flatCount}`}
-              />
-              <div
-                style={{
-                  width: `${(panorama.breadth.decliningCount / panorama.breadth.cachedWithQuote) * 100}%`,
-                }}
-                className="bg-emerald-500"
-                title={`下跌 ${panorama.breadth.decliningCount}`}
-              />
-            </div>
-          )}
-
-          {showIndustryStrip && panorama.industryBreakdown.length > 0 && (
-            <div className="mt-3 border-t border-slate-100 pt-3 dark:border-slate-800">
-              <div className="mb-2 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                <span>已缓存标的行业分布（按标的覆盖数量降序，仅统计已同步真实报价标的）</span>
-                <span>来源：{panorama.industryBreakdown[0]?.industrySource ?? 'Tushare 行业分类'}</span>
-              </div>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
-                {panorama.industryBreakdown.map((item) => (
-                  <div
-                    key={item.industry}
-                    className="flex items-center justify-between gap-2 rounded border border-slate-100 bg-slate-50/70 px-2.5 py-1.5 text-xs dark:border-slate-800 dark:bg-slate-950/60"
-                  >
-                    <div className="min-w-0">
-                      <div className="truncate font-medium text-slate-800 dark:text-slate-200">
-                        {item.industry}
-                      </div>
-                      <div className="font-mono text-[10px] tabular-nums text-slate-500 dark:text-slate-400">
-                        {item.cachedWithQuote}/{item.totalInstruments}只 · ↑{item.advancingCount} ↓{item.decliningCount}
-                      </div>
-                    </div>
-                    <div
-                      className={`shrink-0 font-mono text-xs font-medium tabular-nums ${
-                        item.avgChangePct === null
-                          ? 'text-slate-400'
-                          : item.avgChangePct >= 0
-                            ? 'text-rose-600 dark:text-rose-400'
-                            : 'text-emerald-600 dark:text-emerald-400'
-                      }`}
-                    >
-                      {item.avgChangePct !== null
-                        ? `${item.avgChangePct >= 0 ? '+' : ''}${item.avgChangePct.toFixed(2)}%`
-                        : '--'}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </section>
-      )}
-
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
-        {/* Left Watchlist & Universe Panel */}
-        <aside className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 xl:col-span-3">
-          <div className="border-b border-slate-200 p-4 dark:border-slate-800">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                全市场检索与自选股
-              </h2>
-              <span className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                {totalInstrumentsCount !== null
-                  ? `总索引 ${totalInstrumentsCount} 只`
-                  : `${instruments.length} 标的`}
-              </span>
-            </div>
-            <label htmlFor="watchlist-filter" className="sr-only">
-              全市场模糊搜索代码、名称或拼音
-            </label>
-            <input
-              id="watchlist-filter"
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="搜代码 / 中文名称 / 拼音首字母..."
-              className="mt-3 w-full rounded-md border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs text-slate-900 focus:border-sky-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-            />
-            {!searchQuery.trim() && (
-              <div
-                className="mt-2.5 flex flex-wrap gap-1"
-                role="group"
-                aria-label="按板块或自选股筛选列表"
-              >
-                {BOARD_FILTER_OPTIONS.map((opt) => {
-                  const active = boardFilter === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => setBoardFilter(opt.id)}
-                      className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                        active
-                          ? 'bg-slate-900 text-white dark:bg-sky-600 dark:text-white'
-                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-            {tushareConfigured && (
-              <button
-                type="button"
-                disabled={syncingDirectory}
-                onClick={() => void handleSyncTushareDirectory()}
-                className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded border border-slate-300 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-              >
-                <RefreshCw
-                  className={`h-3 w-3 ${syncingDirectory ? 'animate-spin' : ''}`}
-                  aria-hidden="true"
-                />
-                <span>{syncingDirectory ? '同步 Tushare 码表中...' : '同步 Tushare 全市场 A 股码表'}</span>
-              </button>
-            )}
-          </div>
-
-          <div className="max-h-[620px] divide-y divide-slate-100 overflow-y-auto dark:divide-slate-800">
-            {sidebarSearching && (
-              <div className="px-4 py-3 text-xs text-slate-500 dark:text-slate-400">
-                正在检索全 A 股实时码表...
-              </div>
-            )}
-            {filteredInstruments.map((inst) => {
-              const isSelected = inst.symbol === selectedSymbol;
-              return (
-                <div
-                  key={inst.symbol}
-                  className={`flex items-center justify-between gap-2 px-4 py-2.5 transition-colors ${
-                    isSelected
-                      ? 'bg-slate-100 dark:bg-slate-800/80'
-                      : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => void syncMarket(inst.symbol, timeframe, adjustment)}
-                    className="min-w-0 flex-1 text-left"
-                  >
-                    <div className="flex items-center gap-2">
-                      <span className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">
-                        {inst.name}
-                      </span>
-                      <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
-                        {inst.symbol}
-                      </span>
-                    </div>
-                    <div className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
-                      {inst.industry && inst.industry !== '待分类'
-                        ? `${inst.industry} · ${inst.board}`
-                        : inst.board}
-                    </div>
-                  </button>
-
-                  <div className="flex items-center gap-2 shrink-0">
-                    <div className="text-right font-mono text-xs tabular-nums">
-                      <div className="font-medium text-slate-900 dark:text-slate-100">
-                        {inst.latestPrice !== null ? inst.latestPrice.toFixed(2) : '-'}
-                      </div>
-                      {inst.changePct !== null && (
-                        <div
-                          className={
-                            inst.changePct >= 0
-                              ? 'text-rose-600 dark:text-rose-400'
-                              : 'text-emerald-600 dark:text-emerald-400'
-                          }
-                        >
-                          {inst.changePct >= 0 ? `+${inst.changePct.toFixed(2)}%` : `${inst.changePct.toFixed(2)}%`}
-                        </div>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void handleToggleWatchlist(inst.symbol, inst.inWatchlist, inst.name)}
-                      aria-label={
-                        inst.inWatchlist ? `将 ${inst.name} 移出自选` : `将 ${inst.name} 加入自选`
-                      }
-                      className="rounded p-1 text-slate-400 hover:bg-slate-200/70 hover:text-amber-500 dark:hover:bg-slate-700"
-                    >
-                      <Star
-                        className={`h-3.5 w-3.5 ${
-                          inst.inWatchlist ? 'fill-amber-400 text-amber-500' : ''
-                        }`}
-                        aria-hidden="true"
-                      />
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </aside>
-
-        {/* Right Main Chart + Replay + Announcements */}
-        <div className="space-y-6 xl:col-span-9">
-          {/* Quote Strip */}
-          <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-            <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
-              <div>
-                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                  <span className="font-mono font-medium text-slate-800 dark:text-slate-200">
-                    {selectedSymbol}
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span>{activeInstrument?.board ?? 'A 股'}</span>
-                  {activeInstrument?.industry && activeInstrument.industry !== '待分类' && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span>{activeInstrument.industry}（Tushare 行业分类）</span>
-                    </>
-                  )}
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono">
-                    最小买单 {bundle?.priceLimits?.lotSize ?? 100}股
-                  </span>
-                  {activeInstrument?.listDate && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono">上市 {activeInstrument.listDate}</span>
-                    </>
-                  )}
-                  <span aria-hidden="true">·</span>
-                  <span>{snap?.source ?? '数据源未同步'}</span>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono">{snap?.origin ?? 'UNAVAILABLE'}</span>
-                </div>
-                <div className="mt-2 flex flex-wrap items-baseline gap-4">
-                  <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
-                    {snap?.name || activeInstrument?.name || selectedSymbol}
-                  </h2>
-                  <span className="font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                    {snap?.lastPrice !== null && snap?.lastPrice !== undefined
-                      ? `¥${snap.lastPrice.toFixed(2)}`
-                      : 'UNAVAILABLE'}
-                  </span>
-                  {snap?.changePct !== null && snap?.changePct !== undefined && (
-                    <span
-                      className={`font-mono text-sm font-semibold tabular-nums ${
-                        snap.changePct >= 0
-                          ? 'text-rose-600 dark:text-rose-400'
-                          : 'text-emerald-600 dark:text-emerald-400'
-                      }`}
-                    >
-                      {snap.changePct >= 0
-                        ? `涨 +${snap.changePct.toFixed(2)}%`
-                        : `跌 ${snap.changePct.toFixed(2)}%`}
-                    </span>
-                  )}
-                  {(onNavigateToIntelligence || onNavigateToMarketSector || onNavigateToQuant) && (
-                    <div className="flex flex-wrap items-center gap-2">
-                      {onNavigateToMarketSector && activeInstrument?.industry && activeInstrument.industry !== '未分类' && (
-                        <button
-                          type="button"
-                          onClick={() => onNavigateToMarketSector(activeInstrument.industry)}
-                          className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:border-sky-400 hover:text-sky-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-sky-500"
-                        >
-                          板块分析 ({activeInstrument.industry}) →
-                        </button>
-                      )}
-                      {onNavigateToIntelligence && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onNavigateToIntelligence({
-                              symbol: selectedSymbol,
-                              name: snap?.name || activeInstrument?.name || selectedSymbol,
-                              timeframe,
-                              adjustment,
-                              dataTimestamp: snap?.eventTime ?? undefined,
-                              lastPrice: snap?.lastPrice ?? null,
-                              changePct: snap?.changePct ?? null,
-                              peTtm: dailyBasic?.peTtm ?? null,
-                              pb: dailyBasic?.pb ?? null,
-                              turnoverRatePct: dailyBasic?.turnoverRatePct ?? null,
-                              barCount: bundle?.bars.length ?? 0,
-                            })
-                          }
-                          className="rounded border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-700 transition-colors hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-300 dark:hover:bg-sky-900/60"
-                        >
-                          DeepSeek 研判 →
-                        </button>
-                      )}
-                      {onNavigateToQuant && (
-                        <button
-                          type="button"
-                          onClick={() => onNavigateToQuant(selectedSymbol)}
-                          className="rounded border border-slate-300 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-                        >
-                          三表 DCF 估值 →
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="flex max-w-full flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-950">
-                  {(['day', 'week', 'month'] as const).map((tf) => (
-                    <button
-                      key={tf}
-                      type="button"
-                      onClick={() => {
-                        setTimeframe(tf);
-                        void syncMarket(selectedSymbol, tf, adjustment);
-                      }}
-                      className={`whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                        timeframe === tf
-                          ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100'
-                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
-                      }`}
-                    >
-                      {tf === 'day' ? '日线' : tf === 'week' ? '周线' : '月线'}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-950">
-                  {(['QFQ', 'NONE'] as const).map((adj) => (
-                    <button
-                      key={adj}
-                      type="button"
-                      onClick={() => {
-                        setAdjustment(adj);
-                        void syncMarket(selectedSymbol, timeframe, adj);
-                      }}
-                      className={`whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                        adjustment === adj
-                          ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100'
-                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
-                      }`}
-                    >
-                      {adj === 'QFQ' ? '前复权' : '不复权'}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-950">
-                  <button
-                    type="button"
-                    onClick={() => setSubView('chart')}
-                    className={`whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                      subView === 'chart'
-                        ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100'
-                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
-                    }`}
-                  >
-                    K 线与公告
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSubView('diagnosis');
-                      if (!diagnosis || diagnosis.symbol !== selectedSymbol) {
-                        void loadStockDiagnosis(selectedSymbol, true);
-                      }
-                    }}
-                    className={`whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                      subView === 'diagnosis'
-                        ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100'
-                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
-                    }`}
-                  >
-                    全维诊断与前瞻
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSubView('replay')}
-                    className={`whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                      subView === 'replay'
-                        ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100'
-                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
-                    }`}
-                  >
-                    回放与延迟质量
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSubView('scanner');
-                      if (!scanResult) void runAnomalyScan(false);
-                    }}
-                    className={`whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                      subView === 'scanner'
-                        ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100'
-                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
-                    }`}
-                  >
-                    全市场异动与延迟压测
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* Broker-grade Snapshot & Daily Valuation Tape */}
-            <div className="mt-4 border-t border-slate-100 pt-3.5 dark:border-slate-800">
-              <div className="grid grid-cols-2 gap-x-6 gap-y-2.5 text-xs sm:grid-cols-4">
-                <div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">今开</div>
-                  <div className="mt-0.5 font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100">
-                    {snap?.openPrice !== null && snap?.openPrice !== undefined ? snap.openPrice.toFixed(2) : '--'}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">昨收</div>
-                  <div className="mt-0.5 font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100">
-                    {snap?.prevClose !== null && snap?.prevClose !== undefined ? snap.prevClose.toFixed(2) : '--'}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">最高</div>
-                  <div className="mt-0.5 font-mono font-medium tabular-nums text-rose-600 dark:text-rose-400">
-                    {snap?.highPrice !== null && snap?.highPrice !== undefined ? snap.highPrice.toFixed(2) : '--'}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">最低</div>
-                  <div className="mt-0.5 font-mono font-medium tabular-nums text-emerald-600 dark:text-emerald-400">
-                    {snap?.lowPrice !== null && snap?.lowPrice !== undefined ? snap.lowPrice.toFixed(2) : '--'}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">成交量(万手)</div>
-                  <div className="mt-0.5 font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100">
-                    {snap?.volumeLots !== null && snap?.volumeLots !== undefined
-                      ? (snap.volumeLots / 10000).toFixed(2)
-                      : '--'}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">成交额(亿)</div>
-                  <div className="mt-0.5 font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100">
-                    {snap?.turnoverCny !== null && snap?.turnoverCny !== undefined
-                      ? (snap.turnoverCny / 1e8).toFixed(2)
-                      : '--'}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">买一 / 卖一</div>
-                  <div className="mt-0.5 whitespace-nowrap font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100">
-                    {snap?.bid1 !== null && snap?.bid1 !== undefined ? snap.bid1.toFixed(2) : '--'}
-                    {' / '}
-                    {snap?.ask1 !== null && snap?.ask1 !== undefined ? snap.ask1.toFixed(2) : '--'}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    涨停 / 跌停 (
-                    {bundle?.priceLimits
-                      ? `±${bundle.priceLimits.limitRatioPct}%${
-                          activeInstrument?.stStatus && activeInstrument.stStatus !== 'NORMAL' ? ' ST' : ''
-                        }`
-                      : '规则'}
-                    )
-                  </div>
-                  <div className="mt-0.5 whitespace-nowrap font-mono font-medium tabular-nums">
-                    <span className="text-rose-600 dark:text-rose-400">
-                      {bundle?.priceLimits?.upperLimitPrice !== null &&
-                      bundle?.priceLimits?.upperLimitPrice !== undefined
-                        ? bundle.priceLimits.upperLimitPrice.toFixed(2)
-                        : '--'}
-                    </span>
-                    <span className="text-slate-400"> / </span>
-                    <span className="text-emerald-600 dark:text-emerald-400">
-                      {bundle?.priceLimits?.lowerLimitPrice !== null &&
-                      bundle?.priceLimits?.lowerLimitPrice !== undefined
-                        ? bundle.priceLimits.lowerLimitPrice.toFixed(2)
-                        : '--'}
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              {dailyBasic ? (
-                <div className="mt-3 border-t border-slate-100 pt-3 dark:border-slate-800/80">
-                  <div className="grid grid-cols-2 gap-x-6 gap-y-2.5 text-xs sm:grid-cols-4">
-                    <div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">PE(TTM)</div>
-                      <div className="mt-0.5 font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100">
-                        {dailyBasic.peTtm !== null ? dailyBasic.peTtm.toFixed(2) : '--'}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">PB(市净率)</div>
-                      <div className="mt-0.5 font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100">
-                        {dailyBasic.pb !== null ? dailyBasic.pb.toFixed(2) : '--'}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">换手率</div>
-                      <div className="mt-0.5 font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100">
-                        {dailyBasic.turnoverRatePct !== null
-                          ? `${dailyBasic.turnoverRatePct.toFixed(2)}%`
-                          : '--'}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">量比</div>
-                      <div className="mt-0.5 font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100">
-                        {dailyBasic.volumeRatio !== null ? dailyBasic.volumeRatio.toFixed(2) : '--'}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">股息率(TTM)</div>
-                      <div className="mt-0.5 font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100">
-                        {dailyBasic.dvTtmPct !== null ? `${dailyBasic.dvTtmPct.toFixed(2)}%` : '--'}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">总市值(亿)</div>
-                      <div className="mt-0.5 font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100">
-                        {dailyBasic.totalMvCny !== null
-                          ? (dailyBasic.totalMvCny / 1e8).toFixed(2)
-                          : '--'}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">流通市值(亿)</div>
-                      <div className="mt-0.5 font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100">
-                        {dailyBasic.circMvCny !== null
-                          ? (dailyBasic.circMvCny / 1e8).toFixed(2)
-                          : '--'}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">日频基本面</div>
-                      <div className="mt-0.5 font-mono text-[10px] leading-tight text-emerald-700 dark:text-emerald-400">
-                        {dailyBasic.tradeDate} · {dailyBasic.origin}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                <div className="mt-2.5 text-[11px] text-slate-400 dark:text-slate-500">
-                  日频估值与换手率指标：{selectedSymbol === '000001.SH' || selectedSymbol.startsWith('399') ? '指数无个股估值指标' : 'UNAVAILABLE（未同步或受积分/频率限制）'}
-                </div>
-              )}
-
-              <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-slate-100 pt-2.5 font-mono text-[11px] text-slate-500 dark:border-slate-800/80 dark:text-slate-400">
-                <span>数据层级：L1 公开快照（Snapshot）</span>
-                <span aria-hidden="true">·</span>
-                <span>逐笔成交 / L2 五档深度：UNAVAILABLE（未接入券商 L2 权限）</span>
-                <span aria-hidden="true">·</span>
-                <span>源时间 {snap?.eventTime ?? '--'}</span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  接收时间 {snap?.receivedTime ? snap.receivedTime.slice(0, 19).replace('T', ' ') : '--'}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>延迟 {snap ? `${snap.latencyMs}ms` : '--'}</span>
-              </div>
-
-              {/* Compact 1-line Inline Technical & Dual-Feedback Predictive Strip */}
-              {diagnosis && diagnosis.symbol === selectedSymbol && (
-                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50/70 px-3 py-2 text-[11px] dark:border-slate-800 dark:bg-slate-950/60">
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                    <span>
-                      五维评分{' '}
-                      <strong className="text-slate-900 dark:text-slate-100">
-                        {diagnosis.compositeScore ?? '--'}
-                      </strong>
-                    </span>
-                    <span className="font-sans text-slate-600 dark:text-slate-400">
-                      {diagnosis.technicals?.trendRegime ?? '样本待补齐'}
-                    </span>
-                    <span>MACD {diagnosis.technicals?.macdSignal ?? '--'}</span>
-                    <span>
-                      RSI14{' '}
-                      {diagnosis.technicals?.rsi14 !== null && diagnosis.technicals?.rsi14 !== undefined
-                        ? diagnosis.technicals.rsi14.toFixed(1)
-                        : '--'}
-                    </span>
-                    <span>
-                      较20日均筹{' '}
-                      {diagnosis.technicals?.priceVsVwap20Pct !== null &&
-                      diagnosis.technicals?.priceVsVwap20Pct !== undefined
-                        ? `${diagnosis.technicals.priceVsVwap20Pct >= 0 ? '+' : ''}${diagnosis.technicals.priceVsVwap20Pct.toFixed(2)}%`
-                        : '--'}
-                    </span>
-                    <span className="font-sans">
-                      板块 {diagnosis.sectorStanding.industry} ({diagnosis.sectorStanding.sectorTier})
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {subView !== 'diagnosis' && (
-                      <button
-                        type="button"
-                        onClick={() => setSubView('diagnosis')}
-                        className="font-medium text-sky-700 hover:underline dark:text-sky-400"
-                      >
-                        展开全维前瞻 →
-                      </button>
-                    )}
-                    {onNavigateToStockForecast && (
-                      <button
-                        type="button"
-                        onClick={() => onNavigateToStockForecast(selectedSymbol)}
-                        className="font-medium text-slate-700 hover:underline dark:text-slate-300"
-                      >
-                        DeepSeek 360° →
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-          </section>
-
-          {subView === 'diagnosis' ? (
-            <StockPredictiveCockpit
-              diagnosis={diagnosis}
-              loading={diagnosisLoading}
-              onRefresh={() => void loadStockDiagnosis(selectedSymbol, true)}
-              onNavigateToStockForecast={onNavigateToStockForecast}
-              onNavigateToQuant={onNavigateToQuant}
-              onNavigateToMarketSector={onNavigateToMarketSector}
-            />
-          ) : subView === 'chart' ? (
-            <>
-              <section className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-                  <div className="flex flex-wrap items-center gap-3">
-                    <span className="font-mono tabular-nums">
-                      {compareSymbols.length > 0 && compareSeries.length > 0
-                        ? `归一化涨跌幅对比（基期 = 0%，${timeframe} · ${adjustment}）`
-                        : `已缓存 ${bundle?.bars.length ?? 0} 根真实 K 线（${bundle?.adjustment ?? adjustment}）${
-                            snap?.eventTime ? ` · 行情时间 ${snap.eventTime}` : ''
-                          }`}
-                    </span>
-
-                    {compareSymbols.length === 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="均线与布林带叠加指标">
-                        <button
-                          type="button"
-                          aria-pressed={showMa5}
-                          onClick={() => setShowMa5((v) => !v)}
-                          className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 font-mono text-[11px] transition-colors ${
-                            showMa5
-                              ? 'border-amber-400 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-300'
-                              : 'border-slate-200 text-slate-500 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-800'
-                          }`}
-                        >
-                          <span className="inline-block h-0.5 w-3 bg-amber-500" />
-                          <span>MA5</span>
-                        </button>
-                        <button
-                          type="button"
-                          aria-pressed={showMa20}
-                          onClick={() => setShowMa20((v) => !v)}
-                          className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 font-mono text-[11px] transition-colors ${
-                            showMa20
-                              ? 'border-sky-400 bg-sky-50 text-sky-800 dark:border-sky-700 dark:bg-sky-950/40 dark:text-sky-300'
-                              : 'border-slate-200 text-slate-500 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-800'
-                          }`}
-                        >
-                          <span className="inline-block h-0.5 w-3 bg-sky-500" />
-                          <span>MA20</span>
-                        </button>
-                        <button
-                          type="button"
-                          aria-pressed={showMa60}
-                          onClick={() => setShowMa60((v) => !v)}
-                          className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 font-mono text-[11px] transition-colors ${
-                            showMa60
-                              ? 'border-violet-400 bg-violet-50 text-violet-800 dark:border-violet-700 dark:bg-violet-950/40 dark:text-violet-300'
-                              : 'border-slate-200 text-slate-500 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-800'
-                          }`}
-                        >
-                          <span className="inline-block h-0.5 w-3 bg-violet-500" />
-                          <span>MA60</span>
-                        </button>
-                        <button
-                          type="button"
-                          aria-pressed={showBoll}
-                          onClick={() => setShowBoll((v) => !v)}
-                          className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 font-mono text-[11px] transition-colors ${
-                            showBoll
-                              ? 'border-fuchsia-400 bg-fuchsia-50 text-fuchsia-800 dark:border-fuchsia-700 dark:bg-fuchsia-950/40 dark:text-fuchsia-300'
-                              : 'border-slate-200 text-slate-500 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-800'
-                          }`}
-                        >
-                          <span className="inline-block h-0.5 w-3 bg-fuchsia-500" />
-                          <span>BOLL(20,2)</span>
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                  <a
-                    href="https://www.tradingview.com/"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="hover:underline"
-                  >
-                    Charts powered by TradingView Lightweight Charts
-                  </a>
-                </div>
-
-                {/* Multi-Symbol Normalized Comparison Controls */}
-                <div className="mb-3 flex flex-col gap-2 border-t border-slate-100 pt-2.5 text-xs dark:border-slate-800 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-300">
-                      <GitCompareArrows className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-                      <span>多标的叠加对比(最多4只)：</span>
-                    </span>
-                    <label htmlFor="compare-symbol-input" className="sr-only">
-                      输入对比股票代码
-                    </label>
-                    <input
-                      id="compare-symbol-input"
-                      type="text"
-                      value={compareInput}
-                      onChange={(e) => setCompareInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          handleAddCompareSymbol();
-                        }
-                      }}
-                      placeholder="代码如 000001.SH"
-                      className="w-32 rounded border border-slate-300 bg-slate-50 px-2 py-0.5 font-mono text-xs text-slate-900 focus:border-sky-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                    />
-                    <button
-                      type="button"
-                      disabled={compareLoading || compareSymbols.length >= 3}
-                      onClick={() => handleAddCompareSymbol()}
-                      className="rounded border border-slate-300 bg-white px-2 py-0.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-                    >
-                      + 添加对比
-                    </button>
-                    {selectedSymbol !== '000001.SH' && !compareSymbols.includes('000001.SH') && (
-                      <button
-                        type="button"
-                        disabled={compareLoading || compareSymbols.length >= 3}
-                        onClick={() => handleAddCompareSymbol('000001.SH')}
-                        className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs text-slate-600 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-300 dark:hover:bg-slate-700"
-                      >
-                        + 对比上证指数
-                      </button>
-                    )}
-                    {compareSymbols.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setCompareSymbols([])}
-                        className="text-xs font-medium text-rose-600 hover:underline dark:text-rose-400"
-                      >
-                        退出对比
-                      </button>
-                    )}
-                  </div>
-
-                  {compareSeries.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] tabular-nums">
-                      {compareSeries.map((s, idx) => (
-                        <div key={s.symbol} className="inline-flex items-center gap-1.5">
-                          <span
-                            className="inline-block h-0.5 w-3"
-                            style={{ backgroundColor: COMPARE_PALETTE[idx % COMPARE_PALETTE.length] }}
-                          />
-                          <span className="font-medium text-slate-800 dark:text-slate-200">
-                            {s.name}
-                          </span>
-                          <span
-                            className={
-                              s.latestPctChange >= 0
-                                ? 'text-rose-600 dark:text-rose-400'
-                                : 'text-emerald-600 dark:text-emerald-400'
-                            }
-                          >
-                            {s.latestPctChange >= 0 ? `+${s.latestPctChange.toFixed(2)}%` : `${s.latestPctChange.toFixed(2)}%`}
-                          </span>
-                          {s.symbol !== selectedSymbol && (
-                            <button
-                              type="button"
-                              aria-label={`移除对比 ${s.symbol}`}
-                              onClick={() =>
-                                setCompareSymbols((prev) => prev.filter((item) => item !== s.symbol))
-                              }
-                              className="text-slate-400 hover:text-rose-600 dark:hover:text-rose-400"
-                            >
-                              <X className="h-3 w-3" aria-hidden="true" />
-                            </button>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                <div
-                  ref={chartContainerRef}
-                  data-testid="kline-chart-container"
-                  className="h-[390px] w-full"
-                />
-              </section>
-
-              <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-                <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
-                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    关联巨潮资讯公告（已在 K 线标注披露日）
-                  </h3>
-                  <span className="text-xs text-slate-500 dark:text-slate-400">
-                    共 {bundle?.announcements.length ?? 0} 条
-                  </span>
-                </div>
-                <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {(bundle?.announcements ?? []).slice(0, 6).map((ann) => (
-                    <div
-                      key={ann.announcementId}
-                      className="flex items-start justify-between gap-4 px-5 py-3"
-                    >
-                      <div>
-                        <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                          {ann.title}
-                        </div>
-                        <div className="mt-0.5 font-mono text-xs text-slate-500 dark:text-slate-400">
-                          披露 {ann.disclosedTime.slice(0, 10)} · {ann.source} · {ann.origin}
-                        </div>
-                      </div>
-                      {ann.adjunctUrl && (
-                        <a
-                          href={ann.adjunctUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-sky-700 hover:underline dark:text-sky-400"
-                        >
-                          <span>PDF 原文</span>
-                          <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                        </a>
-                      )}
-                    </div>
-                  ))}
-                  {(!bundle || bundle.announcements.length === 0) && (
-                    <div className="px-5 py-6 text-center text-xs text-slate-500 dark:text-slate-400">
-                      当前标的暂无公告记录（例如指数或北交所标的）。
-                    </div>
-                  )}
-                </div>
-              </section>
-            </>
-          ) : subView === 'replay' ? (
-            <div className="space-y-6">
-              {/* Latency Telemetry & Deterministic Market Replay */}
-              <section className="rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
-                <div className="flex flex-col justify-between gap-3 border-b border-slate-100 pb-4 dark:border-slate-800 lg:flex-row lg:items-center">
-                  <div className="min-w-0">
-                    <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
-                      <Activity className="h-4 w-4 shrink-0 text-sky-600" aria-hidden="true" />
-                      <span>已录制快照回放与采集延迟基线（{selectedSymbol}）</span>
-                    </h3>
-                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                      每次点击“同步真实行情”会将真实快照落盘至 SQLite，用于确定性回放与延迟分位数统计
-                    </p>
-                  </div>
-
-                  <div className="flex shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 whitespace-nowrap font-mono text-xs tabular-nums text-slate-700 dark:text-slate-300">
-                    <span>样本数 {bundle?.latencyStats.sampleCount ?? 0}</span>
-                    <span aria-hidden="true">·</span>
-                    <span>P50 {bundle?.latencyStats.p50Ms ?? '-'}ms</span>
-                    <span aria-hidden="true">·</span>
-                    <span>P95 {bundle?.latencyStats.p95Ms ?? '-'}ms</span>
-                    <span aria-hidden="true">·</span>
-                    <span>P99 {bundle?.latencyStats.p99Ms ?? '-'}ms</span>
-                  </div>
-                </div>
-
-                {bundle && bundle.replayTicks.length > 0 && activeReplayTick ? (
-                  <div className="mt-4 space-y-4">
-                    <div className="flex flex-wrap items-center gap-3">
-                      <button
-                        type="button"
-                        onClick={() => setReplayIndex((i) => Math.max(0, i - 1))}
-                        aria-label="上一帧快照"
-                        className="rounded border border-slate-300 p-2 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-                      >
-                        <SkipBack className="h-4 w-4" aria-hidden="true" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setReplaying((r) => !r)}
-                        aria-label={replaying ? '暂停回放' : '开始回放'}
-                        className="inline-flex items-center gap-1.5 rounded bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 dark:bg-sky-600 dark:hover:bg-sky-500"
-                      >
-                        {replaying ? (
-                          <>
-                            <Pause className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>暂停</span>
-                          </>
-                        ) : (
-                          <>
-                            <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>顺序回放</span>
-                          </>
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setReplayIndex((i) => Math.min(bundle.replayTicks.length - 1, i + 1))
-                        }
-                        aria-label="下一帧快照"
-                        className="rounded border border-slate-300 p-2 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-                      >
-                        <SkipForward className="h-4 w-4" aria-hidden="true" />
-                      </button>
-
-                      <label htmlFor="replay-scrubber" className="sr-only">
-                        快照回放进度
-                      </label>
-                      <input
-                        id="replay-scrubber"
-                        type="range"
-                        min={0}
-                        max={bundle.replayTicks.length - 1}
-                        value={replayIndex}
-                        onChange={(e) => {
-                          setReplaying(false);
-                          setReplayIndex(Number(e.target.value));
-                        }}
-                        className="min-w-[160px] flex-1"
-                      />
-                      <span className="font-mono text-xs tabular-nums text-slate-600 dark:text-slate-400">
-                        帧 {replayIndex + 1} / {bundle.replayTicks.length}
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-1 gap-4 rounded-md border border-slate-200 bg-slate-50 p-4 font-mono text-xs tabular-nums dark:border-slate-800 dark:bg-slate-950 sm:grid-cols-2 lg:grid-cols-4">
-                      <div>
-                        <div className="text-slate-500 dark:text-slate-400">回放价格</div>
-                        <div className="mt-1 text-base font-semibold text-slate-900 dark:text-slate-100">
-                          {activeReplayTick.lastPrice !== null
-                            ? `¥${activeReplayTick.lastPrice.toFixed(2)}`
-                            : 'UNAVAILABLE'}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-slate-500 dark:text-slate-400">网络耗时</div>
-                        <div className="mt-1 text-base font-semibold text-slate-900 dark:text-slate-100">
-                          {activeReplayTick.latencyMs} ms
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-slate-500 dark:text-slate-400">源行情时间</div>
-                        <div className="mt-1 break-all text-slate-800 dark:text-slate-200">
-                          {activeReplayTick.eventTime}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-slate-500 dark:text-slate-400">本地落盘时间</div>
-                        <div className="mt-1 break-all text-slate-800 dark:text-slate-200">
-                          {activeReplayTick.receivedAt}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="mt-4 text-xs text-slate-500 dark:text-slate-400">
-                    尚未录制该标的历史快照，点击“同步真实行情”即可开始采集。
-                  </div>
-                )}
-              </section>
-
-              {/* Data Quality Audit Events */}
-              <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-                <div className="border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
-                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    数据质量、容错切换与异常审计日志
-                  </h3>
-                </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="border-b border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
-                      <tr className="whitespace-nowrap">
-                        <th className="px-4 py-2.5 font-medium">记录时间</th>
-                        <th className="px-4 py-2.5 font-medium">通道</th>
-                        <th className="px-4 py-2.5 font-medium">状态</th>
-                        <th className="px-4 py-2.5 font-medium text-right">HTTP</th>
-                        <th className="px-4 py-2.5 font-medium text-right">延迟(ms)</th>
-                        <th className="px-4 py-2.5 font-medium">详情</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {(bundle?.qualityEvents ?? []).map((ev) => (
-                        <tr key={ev.id}>
-                          <td className="px-4 py-2.5 font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                            {ev.recordedAt.slice(11, 19)}
-                          </td>
-                          <td className="px-4 py-2.5 font-mono text-slate-800 dark:text-slate-200">
-                            {ev.sourceId}
-                          </td>
-                          <td
-                            className={`px-4 py-2.5 font-medium ${
-                              ev.status === 'OK'
-                                ? 'text-emerald-700 dark:text-emerald-400'
-                                : ev.status === 'FAILOVER'
-                                  ? 'text-amber-700 dark:text-amber-400'
-                                  : 'text-rose-700 dark:text-rose-400'
-                            }`}
-                          >
-                            {ev.status}
-                          </td>
-                          <td className="px-4 py-2.5 text-right font-mono tabular-nums">
-                            {ev.httpStatus ?? 'ERR'}
-                          </td>
-                          <td className="px-4 py-2.5 text-right font-mono tabular-nums">
-                            {ev.latencyMs}
-                          </td>
-                          <td className="px-4 py-2.5 text-slate-700 dark:text-slate-300">
-                            {ev.message}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
-            </div>
-          ) : (
-            <div className="space-y-6">
-              <section className="rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
-                <div className="flex flex-col justify-between gap-4 border-b border-slate-100 pb-4 dark:border-slate-800 lg:flex-row lg:items-center">
-                  <div>
-                    <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                      自选与核心标的异动扫描与本地计算延迟监测
-                    </h3>
-                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                      基于已缓存真实日线与最新快照计算 20 日量比 (RVOL)、涨跌幅、20 日波动率与通道突破；无行情标的保持 UNAVAILABLE
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      disabled={scannerLoading}
-                      onClick={() => void runAnomalyScan(false)}
-                      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-                    >
-                      <RefreshCw className={`h-3.5 w-3.5 ${scannerLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
-                      <span>本地缓存扫描 + 压测</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={scannerLoading}
-                      onClick={() => void runAnomalyScan(true)}
-                      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600 dark:hover:bg-sky-500"
-                    >
-                      <Activity className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{scannerLoading ? '扫描同步中...' : '同步最新快照后重算'}</span>
-                    </button>
-                  </div>
-                </div>
-
-                {scannerError && (
-                  <div className="mt-4 rounded-md border border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
-                    {scannerError}
-                  </div>
-                )}
-
-                {scanResult && (
-                  <div className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-4">
-                    <div className="rounded-md border border-slate-200 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
-                      <div className="text-xs text-slate-500 dark:text-slate-400">压测P50 / P95 延迟</div>
-                      <div className="mt-1 font-mono text-base font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                        {scanResult.benchmark.p50Ms.toFixed(3)} / {scanResult.benchmark.p95Ms.toFixed(3)} ms
-                      </div>
-                    </div>
-                    <div className="rounded-md border border-slate-200 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
-                      <div className="text-xs text-slate-500 dark:text-slate-400">压测 P99 延迟</div>
-                      <div className="mt-1 font-mono text-base font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                        {scanResult.benchmark.p99Ms.toFixed(3)} ms
-                      </div>
-                    </div>
-                    <div className="rounded-md border border-slate-200 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
-                      <div className="text-xs text-slate-500 dark:text-slate-400">本地计算延迟达标</div>
-                      <div
-                        className={`mt-1 text-sm font-semibold ${
-                          scanResult.benchmark.withinPrdBudget
-                            ? 'text-emerald-700 dark:text-emerald-400'
-                            : 'text-rose-700 dark:text-rose-400'
-                        }`}
-                      >
-                        {scanResult.benchmark.withinPrdBudget
-                          ? '达标 (P95<=10ms, P99<=50ms)'
-                          : '超出本地处理预算'}
-                      </div>
-                    </div>
-                    <div className="rounded-md border border-slate-200 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
-                      <div className="text-xs text-slate-500 dark:text-slate-400">覆盖标的数量</div>
-                      <div className="mt-1 font-mono text-base font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                        {scanResult.symbols.length} 只 ({scanResult.benchmark.iterations} 轮压测)
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </section>
-
-              <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-                <div className="border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
-                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    异动扫描评分排行（按量价异动强度降序）
-                  </h3>
-                </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="border-b border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
-                      <tr className="whitespace-nowrap">
-                        <th className="px-4 py-2.5 font-medium">证券代码</th>
-                        <th className="px-4 py-2.5 font-medium">简称</th>
-                        <th className="px-4 py-2.5 font-medium text-right">最新价</th>
-                        <th className="px-4 py-2.5 font-medium text-right">1D 涨跌</th>
-                        <th className="px-4 py-2.5 font-medium text-right">20日量比</th>
-                        <th className="px-4 py-2.5 font-medium text-right">20日年化波动</th>
-                        <th className="px-4 py-2.5 font-medium">异动标签</th>
-                        <th className="px-4 py-2.5 font-medium text-right">异动评分</th>
-                        <th className="px-4 py-2.5 font-medium">来源</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 font-mono tabular-nums dark:divide-slate-800">
-                      {(scanResult?.anomalies ?? []).map((row) => (
-                        <tr
-                          key={row.symbol}
-                          className="cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/40"
-                          onClick={() => {
-                            setSubView('chart');
-                            void syncMarket(row.symbol, timeframe, adjustment);
-                          }}
-                        >
-                          <td className="px-4 py-2.5 font-medium text-slate-900 dark:text-slate-100">
-                            {row.symbol}
-                          </td>
-                          <td className="px-4 py-2.5 font-sans text-slate-700 dark:text-slate-300">
-                            {row.name}
-                          </td>
-                          <td className="px-4 py-2.5 text-right">
-                            {row.lastPrice !== null ? `¥${row.lastPrice.toFixed(2)}` : 'UNAVAILABLE'}
-                          </td>
-                          <td
-                            className={`px-4 py-2.5 text-right ${
-                              row.changePct1d === null
-                                ? 'text-slate-400'
-                                : row.changePct1d >= 0
-                                  ? 'text-rose-600 dark:text-rose-400'
-                                  : 'text-emerald-600 dark:text-emerald-400'
-                            }`}
-                          >
-                            {row.changePct1d !== null
-                              ? `${row.changePct1d >= 0 ? '+' : ''}${row.changePct1d.toFixed(2)}%`
-                              : '--'}
-                          </td>
-                          <td className="px-4 py-2.5 text-right">
-                            {row.rvol20d !== null ? `${row.rvol20d.toFixed(2)}x` : '--'}
-                          </td>
-                          <td className="px-4 py-2.5 text-right">
-                            {row.annualVol20dPct !== null ? `${row.annualVol20dPct.toFixed(1)}%` : '--'}
-                          </td>
-                          <td className="px-4 py-2.5 font-sans">
-                            <span
-                              className={`inline-block rounded px-1.5 py-0.5 text-[11px] font-medium ${
-                                row.signalTag === 'NORMAL'
-                                  ? 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
-                                  : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
-                              }`}
-                            >
-                              {row.signalTag}
-                            </span>
-                          </td>
-                          <td className="px-4 py-2.5 text-right font-semibold text-slate-900 dark:text-slate-100">
-                            {row.anomalyScore.toFixed(1)}
-                          </td>
-                          <td className="px-4 py-2.5 text-slate-500 dark:text-slate-400">
-                            {row.source}
-                          </td>
-                        </tr>
-                      ))}
-                      {(!scanResult || scanResult.anomalies.length === 0) && (
-                        <tr>
-                          <td colSpan={9} className="px-4 py-8 text-center font-sans text-slate-500 dark:text-slate-400">
-                            点击上方“本地缓存扫描 + 压测”或“同步最新快照后重算”以生成真实异动扫描排行
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
-  );
+  reverseColors?:boolean;
+  watchlist?:string[];
+  onToggleWatch?:(symbol:string)=>void;
+  onViewChange?:(view:TerminalView)=>void;
+  onOpenAI?:(ctx:TerminalResearchContext & {range?:TerminalRange},analysis?:ReturnType<typeof assessWindow>)=>void;
 };
+const panels = {chart:'行情', impact:'个股影响', diagnosis:'个股诊断', replay:'快照回放', scanner:'异动扫描'};
+const frames = {day:'日线',week:'周线',month:'月线'};
+const noComparison:NormalizedCompareSeries[] = [];
+
+const errorText = (e:unknown) => e instanceof Error ? e.message : '暂时无法读取数据';
+
+export function MarketTerminalPanel(props:Props) {
+  const {
+    darkMode,requestedSymbol:symbol='600519.SH',onSymbolChange,onToggleWatch,watchlist,
+    onNavigateToMarketSector,onNavigateToStockForecast,onNavigateToQuant,
+  } = props;
+  const minute = modes.includes(props.minute??'') ? props.minute : undefined;
+  const root = useRef<HTMLDivElement>(null);
+  const [localView,setLocalView] = useState<TerminalView>({timeframe:'day',adjustment:'QFQ'});
+  const {timeframe,adjustment,range} = props.onViewChange ? {
+    timeframe:props.timeframe ?? 'day', adjustment:props.adjustment ?? 'QFQ', range:props.range,
+  } : localView;
+  const changeView = props.onViewChange ?? setLocalView;
+  const [sub,setSub] = useState<keyof typeof panels>('chart');
+  const [board,setBoard] = useState('ALL');
+  const [listWidth,setListWidth] = useState(245);
+  const [layout,setLayout] = useState<'wide'|'compact'|'narrow'>('wide');
+  const [listOpen,setList] = useState(true);
+  const [detailOpen,setDetails] = useState(true);
+  const [listOverlay,setListOverlay] = useState(false);
+  const [detailOverlay,setDetailOverlay] = useState(false);
+  const narrow = layout==='narrow';
+  const list = narrow ? listOverlay : listOpen;
+  const details = layout==='wide' ? detailOpen : detailOverlay;
+  const [widget,setWidget] = useState<'compare'|'save'|null>(null);
+  const [input,setInput] = useState('');
+  const [extra,setExtra] = useState<string[]>([]);
+  const [compare,setCompare] = useState<{key:string; data:NormalizedCompareSeries[];error?:string}>();
+  const [indicators,setIndicators] = useState({ma5:true,ma20:true,ma60:false,boll:false});
+  const [workspaces,setWorkspaces] = useState<TerminalWorkspacePreset[]>([]);
+  const [notice,setNotice] = useState('');
+  const [refresh,setRefresh] = useState(0);
+  useEffect(()=>{
+    // Recheck the exchange calendar at the Shanghai close, including after sleep.
+    const cutoff=()=>Math.floor((Date.now()-7*3600000)/86400000);
+    let seen=cutoff();
+    function check(){
+      if(document.hidden || seen===cutoff())return;
+      seen=cutoff();setRefresh(n=>n+1);
+    }
+    const timer=window.setInterval(check,30000);
+    document.addEventListener('visibilitychange',check);
+    return ()=>{window.clearInterval(timer);document.removeEventListener('visibilitychange',check)};
+  },[]);
+  const [expanded,setExpanded] = useState<{key:string; limit:480|1200}>();
+  const [response,setResponse] = useState<{key:string; data?:MarketTerminalBundle; error?:string}>();
+  const cache = useRef(new Map<string,MarketTerminalBundle>());
+  const [trace,setTrace] = useState<{key:string;steps:TerminalStep[]}>();
+  const [pending,setPending] = useState(false);
+  const [slow,setSlow] = useState(false);
+  const presetSymbol = useRef('');
+  const [diagnosis,setDiagnosis] = useState<StockFullDiagnosisSnapshot | null>(null);
+  const [diagnosing,setDiagnosing] = useState(false);
+  const [diagnosisRun,setDiagnosisRun] = useState('');
+  const key = [symbol,timeframe,adjustment].join(':');
+  const bundle = response?.key===key ? response.data ?? null : cache.current.get(key) ?? null;
+  const error = response?.key===key ? response.error : undefined;
+  const loading = pending || key!==response?.key;
+  const actual = bundle?.adjustment ?? adjustment;
+  useAfterClose(bundle?.calendar?.lastClose,loading,()=>setRefresh(n=>n+1));
+  // Closing data can be published after the session ends. Recheck until today's bar arrives.
+  useEffect(()=>{
+    const check=()=>{
+      const now=new Date(Date.now()+8*3600000);
+      const minute=now.getUTCHours()*60+now.getUTCMinutes();
+      if(!document.hidden&&!loading&&minute>=902&&minute<=990&&now.getUTCDay()%6!==0&&
+         bundle?.bars.at(-1)?.date!==now.toISOString().slice(0,10))setRefresh(n=>n+1);
+    };
+    const timer=window.setInterval(check,300000);
+    return ()=>window.clearInterval(timer);
+  },[bundle,loading]);
+  const live=useLiveQuote(symbol,refresh);
+  const snap=live.quote??live.closing??bundle?.snapshot;
+  const name = snap?.name || bundle?.instrument?.name;
+  const watched = watchlist?.includes(symbol) ?? bundle?.instrument?.inWatchlist ?? false;
+  const requestedHistory=expanded?.key===key?expanded.limit:undefined;
+  const historyLimit=requestedHistory??((bundle?.bars.length??0)>480?1200:
+    (bundle?.bars.length??0)>120 || (range && (!bundle || range.from < (bundle.bars[0]?.date??range.from)))?480:120);
+  const history=historyLimit>120;
+  const compareKey = [key,bundle?.syncedAt,...extra].join(':');
+  const comparing = extra.length>0;
+
+  useLayoutEffect(() => {
+    const host = root.current!;
+    const observer = new ResizeObserver(([entry]) => {
+      const width = entry.contentRect.width;
+      setLayout(width<760?'narrow':width<1110?'compact':'wide');
+    });
+    observer.observe(host);
+    return ()=>observer.disconnect();
+  },[]);
+
+  useEffect(() => {
+    const abort = new AbortController();
+    const params = new URLSearchParams({symbol,timeframe,adjustment,limit:String(historyLimit)});
+    setPending(true);
+    setSlow(false);
+    const timer = window.setTimeout(()=>setSlow(true),4000);
+    setNotice('');
+    setTrace({key,steps:[]});
+    const signal = AbortSignal.any([abort.signal,AbortSignal.timeout(150000)]);
+    streamTerminal(params,signal,step=>{
+      if(!signal.aborted)setTrace(prev=>({key,steps:[...(prev?.steps??[]).filter(t=>t.id!==step.id),step]}));
+    })
+      .then(data => validateBundle(data,symbol,timeframe))
+      .then(data => {
+        if (abort.signal.aborted) return;
+        if (!data.bars.length) {
+          const reason = [data.failoverReason,data.trace?.find(t=>t.id==='bars')?.detail].join(' ');
+          if (authorizationDenied(reason)) throw new Error('Tushare 未授权');
+          if (cache.current.has(key)) throw new Error('未返回有效 K 线');
+        } else {
+          cache.current.delete(key);
+          cache.current.set(key,data);
+          if (cache.current.size>8) cache.current.delete(cache.current.keys().next().value!);
+        }
+        if (historyLimit!==120) setExpanded({key,limit:historyLimit});
+        setResponse({key,data});
+        if(data.trace)setTrace({key,steps:data.trace});
+        if (history && data.bars.length>0 && data.bars.length<=120) setNotice('数据源未提供更早记录');
+      })
+      .catch(e=>{
+        if (abort.signal.aborted) return;
+        const message = signal.aborted ? '行情请求超时' : errorText(e);
+        if (authorizationDenied(message)) cache.current.delete(key);
+        setResponse({key,data:cache.current.get(key),error:message});
+      })
+      .finally(()=>{window.clearTimeout(timer);if(!abort.signal.aborted)setPending(false)});
+    return ()=>{window.clearTimeout(timer);abort.abort()};
+  },[key,historyLimit,refresh]);
+
+  useEffect(() => {
+    if (!bundle?.bars.length || !comparing || loading || error) return;
+    const abort = new AbortController();
+    const symbols = [symbol,...extra];
+    const query = new URLSearchParams({symbols:symbols.join(','),timeframe,adjustment:actual});
+    request<{series:NormalizedCompareSeries[]}>('/api/terminal/compare?'+query,{signal:AbortSignal.any([abort.signal,AbortSignal.timeout(150000)])})
+      .then(data=>validateComparison(data.series,symbols,actual))
+      .then(data=>{if(!abort.signal.aborted)setCompare({key:compareKey,data})})
+      .catch(e=>{if(!abort.signal.aborted)setCompare({key:compareKey,data:[],error:errorText(e)})});
+    return ()=>abort.abort();
+  },[compareKey,loading,error]);
+
+  useLayoutEffect(() => {
+    setDiagnosis(null);
+    if (sub!=='diagnosis' || loading) return;
+    const abort = new AbortController();
+    setDiagnosing(true);
+    request<{diagnosis:StockFullDiagnosisSnapshot}>('/api/terminal/stock-diagnosis?symbol='+encodeURIComponent(symbol)+(diagnosisRun.startsWith(symbol)?'&sync=1':''),{signal:abort.signal})
+      .then(data=>{ if(data.diagnosis.symbol!==symbol)throw Error('诊断标的不匹配');if(!abort.signal.aborted) setDiagnosis(data.diagnosis) })
+      .catch(e=>{ if(!abort.signal.aborted) setNotice(errorText(e)) })
+      .finally(()=>{ if(!abort.signal.aborted) setDiagnosing(false) });
+    return ()=>abort.abort();
+  },[symbol,sub,diagnosisRun,loading]);
+
+  useLayoutEffect(()=>{
+    setSub(current=>current==='impact'?current:'chart');
+    if (presetSymbol.current!==symbol) setExtra([]);
+    presetSymbol.current='';
+    setWidget(null);
+    setNotice('');
+  },[symbol]);
+  function select(next:string) {
+    if (narrow) setListOverlay(false);
+    setSub(current=>current==='impact'?current:'chart');
+    if (next!==symbol) onSymbolChange?.(next);
+  }
+  async function toggle(item:Pick<WatchlistInstrument,'symbol'|'name'|'inWatchlist'>) {
+    if (onToggleWatch) return onToggleWatch(item.symbol);
+    try {
+      await request('/api/terminal/watchlist',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({symbol:item.symbol,name:item.name,inWatchlist:!item.inWatchlist})});
+      setRefresh(n=>n+1);
+    } catch(e) {setNotice(errorText(e))}
+  }
+  async function preset(method:'POST'|'GET'|'DELETE',id='') {
+    try {
+      const data = await request<{workspaces:TerminalWorkspacePreset[]}>('/api/terminal/workspaces'+(id?'/'+encodeURIComponent(id):''),{
+        method,headers:{'Content-Type':'application/json'},body:method==='POST'?JSON.stringify({
+          name:input.trim() || (name || symbol)+' '+frames[timeframe],symbol,timeframe,adjustment:actual,boardFilter:board,compareSymbols:extra,indicators,
+        }):undefined,
+      });
+      setWorkspaces(data.workspaces);
+      if (method==='POST') setInput('');
+    } catch(e) {setNotice(errorText(e))}
+  }
+  function open(mode:'compare'|'save') {
+    setWidget(widget===mode?null:mode);
+    setInput('');
+    setNotice('');
+    if(mode==='save') void preset('GET');
+  }
+  function saveOrCompare() {
+    if(widget==='save') return void preset('POST');
+    const next = tryNormalizeAShareSymbol(input);
+    if(!next || next===symbol || extra.includes(next)) return setNotice('请输入其他有效的 A 股证券代码');
+    setExtra([...extra,next]);
+    setInput('');
+    setNotice('');
+  }
+  function ai() {
+    if(!analysis || blocked)return;
+    (props.onOpenAI ?? props.onNavigateToIntelligence)?.({
+      symbol,name,timeframe,adjustment:actual,range,dataTimestamp:analysis.metrics.to,
+      lastPrice:analysis.metrics.close,changePct:analysis.metrics.changePct,peTtm:analysis.basic?.peTtm,pb:analysis.basic?.pb,
+      turnoverRatePct:analysis.basic?.turnoverRatePct,barCount:analysis.metrics.count,
+    },analysis);
+  }
+  function resize(width:number) {setListWidth(Math.max(220,Math.min(356,width)))}
+  const quoteTime = localTime(snap?.eventTime);
+  const session = (bundle?.calendar?.verified && bundle.calendar.lastClose) || lastCompletedSession();
+  const lastBar = bundle?.bars.at(-1);
+  const denied = authorizationDenied(error) || props.tushareConfigured===false;
+  const quality = bundle && quoteStatus(bundle,session);
+  const stale = !!bundle && (!!error || denied || quality?.stale);
+  const quoteState = live.label ?? (live.closing&&!live.error?'收盘 · 非实时':live.error?(snap?'盘中不可用 · 收盘':'UNAVAILABLE'):live.pending?'核对报价…':loading ? (bundle?'缓存 · 更新中':'正在取数…') : denied ? '未授权 / 未配置'
+    : stale ? 'STALE · 已过期' : snap ? (quality?.delayed?'收盘 · 非实时':'行情快照') : lastBar?'K 线收盘':'UNAVAILABLE');
+  const showBars = bundle && bundle.bars.length>0;
+  const validCompare = comparing && compare?.key===compareKey && !error;
+  const staleCompare = validCompare && compare.data.some(s=>s.origin==='DELAYED' || s.points.at(-1)!.time<session);
+  const {analysis,reason}=useMemo(()=>{
+    if(!bundle || !showBars || minute || loading || error || denied)return {};
+    try{return {analysis:assessWindow(bundle,{symbol,timeframe,adjustment,range},Date.now(),props.closingBoard)}}
+    catch(e){return {reason:errorText(e)}}
+  },[bundle,minute,loading,error,denied,symbol,timeframe,adjustment,range,props.closingBoard]);
+  const blocked = comparing || sub!=='chart' || !analysis || analysis.issues.length>0 || !!minute || denied || stale || staleCompare || loading || !showBars || (range && !selectBars(bundle.bars,range)) || actual!==adjustment;
+  const retry = ()=>setRefresh(n=>n+1);
+  return <div className="tc-terminal" ref={root} style={{'--list-width':listWidth+'px'} as React.CSSProperties}
+    data-list={list} data-details={details} data-chart={sub==='chart'}>
+    <header className="tc-head tc-tools">
+      <button aria-label={list?'收起证券列表':'展开证券列表'} title="证券列表" onClick={()=>{if(narrow){setListOverlay(!list);setDetailOverlay(false)}else setList(!list)}} aria-pressed={list}><PanelLeft size={17}/></button>
+      <div><strong>{name || symbol}</strong><small>{name?symbol:'A 股'}</small></div>
+      <button className="tc-star" aria-label={watched?'移出自选':'加入自选'} aria-pressed={watched} onClick={()=>toggle({symbol,name:name||symbol,inWatchlist:watched})}><Star size={16} fill={watched?'currentColor':'none'}/></button>
+      <div className="tc-price" style={{color:tone(snap?.changePct)}}>{number(snap?.lastPrice ?? lastBar?.close)} {snap && <b>{percent(snap.changePct)}</b>}</div>
+      <div className="tc-time" title={live.error||[snap?.source,'上海时间 · 行情源提供','接收 '+localTime(snap?.receivedTime)].join(' · ')} data-stale={!!live.error||(!live.quote&&(stale||denied))} role="status">Tushare · {quoteState}<small>{snap?quoteTime:lastBar?lastBar.date+' '+frames[timeframe]+'收盘':symbol}</small></div>
+      <span className="tc-spacer"/>
+      {Object.entries(panels).map(([id,label])=><button key={id} aria-pressed={sub===id} onClick={()=>setSub(id as keyof typeof panels)}>{label}</button>)}
+      <button aria-label="刷新行情" title="刷新行情" disabled={loading} onClick={()=>setRefresh(n=>n+1)}><RefreshCw size={15} className={loading?'animate-spin':''}/></button>
+      <button className="tc-ai" disabled={blocked} title={comparing?'请退出对比后研究单只证券':sub!=='chart'?'请返回行情图选择研究区间':minute?'分钟线仅供回看，区间研究请切回日、周或月线':blocked?'请先确认行情、复权与区间有效':'使用当前行情研判'} onClick={ai}><Sparkles size={14}/>AI 研判</button>
+      <button aria-label={details?'收起行情详情':'展开行情详情'} title="行情详情" onClick={()=>{if(layout==='wide')setDetails(!details);else{setDetailOverlay(!details);setListOverlay(false)}}} aria-pressed={details}><PanelRight size={17}/></button>
+    </header>
+    <div className="tc-body">
+      <div className="tc-listwrap">
+        <Directory live={live.error?undefined:live.quote} board={board} setBoard={setBoard} selected={symbol} watchlist={watchlist}
+          onToggle={toggle} onSelect={select} syncedAt={response?.data?.syncedAt} tushare={props.tushareConfigured}/>
+        <div className="tc-divider" role="separator" aria-orientation="vertical" aria-label="调整证券列表宽度" tabIndex={0}
+          aria-valuemin={220} aria-valuemax={356} aria-valuenow={listWidth}
+          onPointerDown={e=>e.currentTarget.setPointerCapture(e.pointerId)}
+          onPointerMove={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId)) resize(e.clientX-root.current!.getBoundingClientRect().left)}}
+          onKeyDown={e=>{if(e.key==='ArrowLeft')resize(listWidth-12);if(e.key==='ArrowRight')resize(listWidth+12)}}/>
+      </div>
+      <section className="tc-center" aria-busy={loading} aria-label="行情与研究">
+        {sub==='chart' && <div className="tc-tools tc-horizontal tc-periods">
+          {Object.entries(frames).map(([id,label])=><button key={id} aria-pressed={!minute && timeframe===id} onClick={()=>{if(minute)props.onMinute?.('');if(timeframe!==id) changeView({timeframe:id as Timeframe,adjustment})}}>{label}</button>)}
+          <select disabled={!!minute} aria-label="复权方式" value={minute?"NONE":adjustment} onChange={e=>changeView({timeframe,adjustment:e.target.value==='QFQ'?'QFQ':'NONE',range})}>
+            <option value="QFQ">前复权</option><option value="NONE">不复权</option>
+          </select>
+          <select aria-label="分时与分钟周期" value={minute||''} onChange={e=>{setWidget(null);setExtra([]);props.onMinute?.(e.target.value)}}>
+            <option value="">分时 / 分钟</option>{modes.map(v=><option key={v} value={v}>{modeLabel(v)}</option>)}
+          </select>
+          <span className="tc-spacer"/>
+          <button disabled={!!minute} aria-pressed={widget==='compare'||comparing} onClick={()=>open('compare')}><GitCompareArrows size={14}/>对比</button>
+          <button disabled={!!minute} aria-pressed={widget==='save'} onClick={()=>open('save')}><BookmarkPlus size={14}/>方案</button>
+        </div>}
+        {sub==='chart' && widget && <form className="tc-tools tc-widget" onSubmit={e=>{e.preventDefault();saveOrCompare()}}>
+          <input aria-label={widget==='compare'?'对比代码':'方案名称'} placeholder={widget==='compare'?'输入对比代码':'输入方案名称'} value={input} onChange={e=>setInput(e.target.value)}/>
+          <button disabled={widget==='compare'&&extra.length>=3}>{widget==='compare'?'添加':'保存方案'}</button>
+          {widget==='save' && workspaces.map(ws=><span key={ws.id}>
+            <button type="button" onClick={()=>{
+              if(ws.symbol!==symbol) presetSymbol.current=ws.symbol;
+              select(ws.symbol);setBoard(ws.boardFilter);setIndicators(ws.indicators);setExtra(ws.compareSymbols);
+              changeView({timeframe:ws.timeframe,adjustment:ws.adjustment});setWidget(null);
+            }}>{ws.name}</button>
+            <button type="button" aria-label={'删除'+ws.name} onClick={()=>preset('DELETE',ws.id)}><Trash2 size={13}/></button>
+          </span>)}
+          <button type="button" aria-label="关闭工具" onClick={()=>setWidget(null)}><X size={14}/></button>
+        </form>}
+        {sub==='chart' && comparing && <div className="tc-tools tc-widget">
+          {extra.map(item=><button key={item} onClick={()=>setExtra(extra.filter(q=>q!==item))}>{item}<X size={12}/></button>)}
+          {validCompare ? compare.error || (staleCompare?'STALE · 延迟对比':'') : !loading && (!showBars || error) ? '对比不可用' : '对比取数中…'}
+        </div>}
+        {live.error&&<div role="alert" className="tc-warning">{live.quote?'STALE':'UNAVAILABLE'} · {live.error} · {live.quote?'保留上次报价':'历史行情仅供回看'}</div>}
+        {sub==='chart' && !minute && <SourceTrace steps={trace?.key===key?trace.steps:[]} adjusted={adjustment==='QFQ'} loading={loading} error={error}/>}
+        {(notice || (error && bundle) || actual!==adjustment || (showBars && (stale || (loading && slow)))) && <div className="tc-warning" role="alert">
+          {stale && <span>STALE · {denied?'Tushare 未授权或未配置':error?'刷新失败，保留同标的历史':'行情已过期或来自缓存'} · 仅供回看</span>}
+          {loading && slow && <span>正在读取 {history?'更早历史':'行情'}…</span>}
+          {actual!==adjustment && <span>实际口径为{actual==='NONE'?'不复权':'前复权'}，与请求不符</span>}
+          {notice}
+          {notice && <button onClick={()=>setNotice('')}><X size={14}/></button>}
+        </div>}
+        {sub==='chart' ? minute ? <MinuteChart key={[symbol,minute,refresh,props.minuteDate].join(':')} date={props.minuteDate} onDate={props.onMinuteDate}
+          lastClose={bundle?.calendar?.verified?bundle.calendar.lastClose:undefined} {...{symbol,mode:minute,dark:darkMode,reverse:props.reverseColors}}/> : showBars ? <TerminalChart key={key} live={live.error?undefined:live.quote} bundle={bundle} darkMode={darkMode} reverseColors={props.reverseColors}
+          indicators={indicators} onIndicator={k=>setIndicators({...indicators,[k]:!indicators[k]})}
+          comparison={validCompare?compare.data:noComparison} range={range}
+          onRange={next=>changeView({timeframe,adjustment,range:next})}
+          onHistory={!history && !loading ? ()=>setExpanded({key,limit:480}) : undefined}/>
+          : <div className="tc-empty tc-missing" role="status">
+              <strong>{symbol} · {frames[timeframe]} · {adjustment==='NONE'?'不复权':'前复权'}</strong>
+              {loading ? <span>正在读取 Tushare {history?'历史数据':'行情'}…{slow && ' 可切换证券或周期'}</span> : <>
+                <span>{denied?'Tushare 未授权或未配置，请检查数据源权限':'Tushare · UNAVAILABLE · '+(error || '暂无可核验 K 线')}</span>
+                <button onClick={retry}><RefreshCw size={14}/>重试</button>
+              </>}
+            </div>
+          : <div className="tc-legacy">
+            {sub==='impact'?<StockImpactPanel key={symbol} symbol={symbol} onEvidence={hash=>props.onEvidence?.(hash)} onChart={()=>setSub('chart')}/>:
+             sub==='diagnosis' ? <StockPredictiveCockpit diagnosis={diagnosis} loading={diagnosing || loading} expectedDate={session}
+              onRefresh={()=>setDiagnosisRun(symbol+Date.now())} onNavigateToStockForecast={onNavigateToStockForecast}
+              onNavigateToQuant={onNavigateToQuant} onNavigateToMarketSector={onNavigateToMarketSector}/>
+              : <TerminalAudit key={symbol} bundle={bundle} selectedSymbol={symbol} subView={sub} onSelect={(id,window)=>{
+                setExtra([]);setWidget(null);setSub('chart');
+                if(props.onScanSelect)props.onScanSelect(id,window);
+                else {select(id);props.onMinute?.('');changeView({timeframe:'day',adjustment:'QFQ',range:window})}
+                if(id===symbol && timeframe==='day' && adjustment==='QFQ')retry();
+              }}/>}
+          </div>}
+        {sub==='chart' && !minute && !comparing && (analysis ? <PathPanel analysis={analysis} r={analysis.reading} issues={analysis.issues}
+          label={(analysis.history?'历史 · ':'')+(range?'选区':'最近')+frames[timeframe]} onResearch={blocked?undefined:ai}
+          onRange={(from,to)=>changeView({timeframe,adjustment,range:{from,to}})}>
+          <Evidence analysis={analysis} bundle={bundle!} locate={(from,to)=>changeView({timeframe,adjustment,range:{from,to}})}/>
+        </PathPanel> : reason && <div className="tc-warning">暂停判断 · {reason}</div>)}
+      </section>
+      {details && <div className="tc-right">
+        <div className="tc-tools tc-links">
+          <button onClick={()=>onNavigateToStockForecast?.(symbol)}>个股前瞻 ↗</button>
+          <button onClick={()=>onNavigateToQuant?.(symbol)}>量化研究 ↗</button>
+        </div>
+        {bundle ? <TerminalDetails stale={!!live.error} live={live.quote} bundle={bundle} onDisclosure={props.onDisclosure} onSector={onNavigateToMarketSector}
+          historyLimit={historyLimit} loading={loading} onRefresh={retry} onExpand={limit=>setExpanded({key,limit})}
+          onEvent={!loading && !stale && !minute && !comparing && timeframe==='day' && actual===adjustment ? (from,to)=>{
+            setSub('chart');setDetailOverlay(false);changeView({timeframe,adjustment,range:{from,to}});
+          }:undefined}/> : <div className="tc-empty">{loading?'读取中…':'未获取详情'}</div>}
+      </div>}
+    </div>
+  </div>;
+}

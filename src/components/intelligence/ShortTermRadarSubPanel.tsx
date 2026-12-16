@@ -453,7 +453,7 @@ export const ShortTermRadarSubPanel: React.FC<ShortTermRadarSubPanelProps> = ({
                 className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`}
                 aria-hidden="true"
               />
-              <span>{syncing ? '全市场 5 日行情与快讯同步中...' : '同步全市场行情与快讯'}</span>
+              <span>{syncing ? '全市场 5 日行情与快讯同步中...' : '同步全市场收盘行情'}</span>
             </button>
           </div>
         </div>
@@ -646,7 +646,7 @@ export const ShortTermRadarSubPanel: React.FC<ShortTermRadarSubPanelProps> = ({
                   </>
                 ) : (
                   <p className="text-xs text-slate-500">
-                    点击「同步全市场行情与快讯」后即可定位当前标的在板块中的身位与量价强弱。
+                    点击「同步全市场收盘行情」后即可定位当前标的在板块中的身位与量价强弱。
                   </p>
                 )}
               </div>
@@ -683,7 +683,7 @@ export const ShortTermRadarSubPanel: React.FC<ShortTermRadarSubPanelProps> = ({
 
           {!snapshot || snapshot.mainlineSectors.length === 0 ? (
             <div className="px-5 py-10 text-center text-xs text-slate-500">
-              暂无主线板块统计，请点击上方「同步全市场行情与快讯」。
+              暂无主线板块统计，请点击上方「同步全市场收盘行情」。
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -812,7 +812,7 @@ export const ShortTermRadarSubPanel: React.FC<ShortTermRadarSubPanelProps> = ({
           <div className="divide-y divide-slate-200 dark:divide-slate-800">
             {activeCandidates.length === 0 ? (
               <div className="px-5 py-12 text-center text-xs text-slate-500">
-                当前分组暂无满足严格真实量价条件的标的；可切换分组或点击上方「同步全市场行情与快讯」。
+                当前分组暂无满足严格真实量价条件的标的；可切换分组或点击上方「同步全市场收盘行情」。
               </div>
             ) : (
               activeCandidates.map((item) => (
@@ -963,7 +963,7 @@ export const ShortTermRadarSubPanel: React.FC<ShortTermRadarSubPanelProps> = ({
           <div className="max-h-[620px] divide-y divide-slate-100 overflow-y-auto dark:divide-slate-800">
             {filteredNews.length === 0 ? (
               <div className="px-5 py-10 text-center text-xs text-slate-500">
-                暂无实时快讯，点击上方「同步全市场行情与快讯」立即拉取东方财富与新浪 7×24 快讯。
+                当前快讯源未接通。可在前瞻情报中核对公司公告。
               </div>
             ) : (
               filteredNews.map((item) => (
@@ -1141,7 +1141,7 @@ export const ShortTermRadarSubPanel: React.FC<ShortTermRadarSubPanelProps> = ({
                   尚未生成短线情绪与龙头先手预判
                 </p>
                 <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                  建议先点击顶部「同步全市场行情与快讯」，再点击「生成 DeepSeek 短线预判」实时查看 5 阶段流水线、新鲜度门禁过滤与二阶预期差推演结果。
+                  建议先点击顶部「同步全市场收盘行情」，再点击「生成 DeepSeek 短线预判」实时查看 5 阶段流水线、新鲜度门禁过滤与二阶预期差推演结果。
                 </p>
               </div>
             ) : (

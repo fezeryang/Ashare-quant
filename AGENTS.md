@@ -1,5 +1,7 @@
 # AGENTS.md — Investment OS 仓库工程规则与交接入口
 
+> **长期界面规则**　用户指定 Investment OS 只面向电脑端。所有模块的设计、开发、截图和验收均以桌面浏览器、键盘和鼠标为准。优先保证多栏对照、图表可读性和操作效率，兼顾电脑窗口缩放。无需手机布局、触屏专项或手机尺寸回归。除非用户另行指定，此规则持续适用。
+
 > 所有接手本仓库的开发 Agent 在阅读或修改任何代码之前，必须先阅读本文件与 `docs/STATUS.md`、`docs/HANDOFF.md`、`docs/TASKS.md`、`docs/PLAN.md`。
 
 ## 1. 产品定位与不可变原则
@@ -43,8 +45,8 @@
 ## 4. 启动、测试与构建命令
 
 - 安装依赖：`npm install`
-- 启动开发服务（端口 `3000`）：`npm run dev`（使用 `tsx server.ts` 挂载 Express API 与 Vite 中间件）
-- 运行单元测试（`node:test`）：`npm test`（执行 `npx --yes tsx --test src/core/*.test.ts`）
+- Windows 工作站用 PowerShell 7 执行 `./workstation.ps1 status`、`start`、`stop` 或 `restart`。端口 `3014`。`npm run dev` 为同端口前台开发方式。
+- 运行单元测试（`node:test`）：`npm test`（执行 `npx --yes tsx --test src/core/*.test.ts src/server/*.test.ts`）
 - 类型检查：`npm run lint`（`tsc --noEmit`）
 - 生产构建：`npm run build`（`vite build`）与 `npm start`（`node server.ts`）
 

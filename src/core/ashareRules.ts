@@ -1,3 +1,5 @@
+import { estimateOrderCosts, roundCnyCents } from './tradeCosts.ts';
+export { roundCnyCents } from './tradeCosts.ts';
 import type {
   AShareBoard,
   AShareExchange,
@@ -106,20 +108,15 @@ export function toEastmoneySecId(symbol: string): string {
 
 /**
  * Determine A-share daily price limit ratio by board & ST status.
- * Main board: 10% (ST: 5%), ChiNext/STAR: 20%, BSE: 30%.
+ * Shanghai and Shenzhen main-board risk warnings changed on 2026-07-06.
  */
-export function getPriceLimitRatio(board: AShareBoard, stStatus: StStatus): number {
+export function getPriceLimitRatio(board: AShareBoard, stStatus: StStatus, day?: string): number {
   if (board === 'BSE') return 0.3;
   if (board === 'CHINEXT' || board === 'STAR') return 0.2;
-  if (stStatus === 'ST' || stStatus === 'STAR_ST') return 0.05;
+  const tradeDate = day ?? new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(tradeDate)) throw new Error('缺少有效交易日期');
+  if (tradeDate < '2026-07-06' && (stStatus === 'ST' || stStatus === 'STAR_ST')) return 0.05;
   return 0.1;
-}
-
-/**
- * Round CNY price to 0.01 precision (half away from zero for positive prices).
- */
-export function roundCnyCents(value: number): number {
-  return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
 /**
@@ -129,11 +126,12 @@ export function calculatePriceLimits(
   prevClose: number,
   board: AShareBoard,
   stStatus: StStatus,
+  tradeDate?: string,
 ): { upperLimitPrice: number; lowerLimitPrice: number; limitRatio: number } {
   if (!Number.isFinite(prevClose) || prevClose <= 0) {
     throw new Error('昨收价必须为大于 0 的有限数值');
   }
-  const limitRatio = getPriceLimitRatio(board, stStatus);
+  const limitRatio = getPriceLimitRatio(board, stStatus, tradeDate);
   return {
     upperLimitPrice: roundCnyCents(prevClose * (1 + limitRatio)),
     lowerLimitPrice: roundCnyCents(prevClose * (1 - limitRatio)),
@@ -174,7 +172,7 @@ export function evaluatePreTradeRisk(intent: OrderIntent): RiskCheckDecision {
     reasons.push('仿真影子模式未显式开启模拟撮合许可');
   }
 
-  // 2. Listing status check
+  if (intent.stStatus === 'REVIEW') reasons.push('证券风险警示状态待核，暂不放行');
   if (intent.listingStatus !== 'LISTED') {
     reasons.push(`证券当前状态为 ${intent.listingStatus}，不可委托交易`);
   }
@@ -186,7 +184,7 @@ export function evaluatePreTradeRisk(intent: OrderIntent): RiskCheckDecision {
     reasons.push('行情时间或系统时间无效，风控拒绝放行');
   } else {
     const ageSeconds = (nowMs - quoteMs) / 1000;
-    if (ageSeconds < -5) {
+    if (ageSeconds < 0) {
       reasons.push(`行情时间戳异常超前系统时间 (${ageSeconds.toFixed(1)}s)`);
     } else if (ageSeconds > intent.maxQuoteAgeSeconds) {
       reasons.push(`行情已陈旧 (${ageSeconds.toFixed(1)}s > 阈值 ${intent.maxQuoteAgeSeconds}s)，拒绝新增风险敞口`);
@@ -199,7 +197,8 @@ export function evaluatePreTradeRisk(intent: OrderIntent): RiskCheckDecision {
   if (!Number.isFinite(intent.prevClose) || intent.prevClose <= 0) {
     reasons.push('昨收价缺失或无效，无法校验涨跌停笼子');
   } else {
-    const limits = calculatePriceLimits(intent.prevClose, intent.board, intent.stStatus);
+    const day = Number.isFinite(nowMs) ? new Date(nowMs + 8 * 3600000).toISOString().slice(0, 10) : undefined;
+    const limits = calculatePriceLimits(intent.prevClose, intent.board, intent.stStatus, day);
     upperLimitPrice = limits.upperLimitPrice;
     lowerLimitPrice = limits.lowerLimitPrice;
 
@@ -220,7 +219,7 @@ export function evaluatePreTradeRisk(intent: OrderIntent): RiskCheckDecision {
   }
 
   // 5. Quantity, Lot Size & T+1 Sellable check
-  if (!Number.isInteger(intent.quantity) || intent.quantity <= 0) {
+  if (!Number.isSafeInteger(intent.quantity) || intent.quantity <= 0) {
     reasons.push('委托数量必须为正整数股');
   } else if (intent.side === 'BUY') {
     if (intent.quantity % 100 !== 0) {
@@ -239,18 +238,34 @@ export function evaluatePreTradeRisk(intent: OrderIntent): RiskCheckDecision {
   }
 
   // 6. Cash & Concentration check
-  const estimatedOrderValueCny = roundCnyCents(Math.max(0, intent.limitPrice) * Math.max(0, intent.quantity));
-  if (intent.side === 'BUY' && estimatedOrderValueCny > intent.availableCashCny) {
-    reasons.push(
-      `预计买入金额 ¥${estimatedOrderValueCny.toFixed(2)} 超过可用资金 ¥${intent.availableCashCny.toFixed(2)}`,
-    );
+  const gross = roundCnyCents(intent.limitPrice * intent.quantity);
+  const slippageBps = intent.slippageBps ?? 0;
+  const minCash = intent.minCashBufferPct ?? 0;
+  const validAmount = Number.isSafeInteger(Math.round(gross * 100)) && gross > 0;
+  const validPolicy = Number.isFinite(slippageBps) && slippageBps >= 0 && slippageBps <= 200 &&
+    Number.isFinite(minCash) && minCash >= 0 && minCash <= 95 &&
+    Number.isFinite(intent.maxSinglePositionWeight) && intent.maxSinglePositionWeight > 0 && intent.maxSinglePositionWeight <= 1;
+  if (!validAmount) reasons.push('委托金额无效或超出可计算范围');
+  if (!validPolicy) reasons.push('仓位上限、最低现金缓冲或滑点参数无效');
+  const estimatedOrderValueCny = validAmount ? gross : 0;
+  const cost = validAmount && validPolicy ? estimateOrderCosts(intent.side, gross, slippageBps) : null;
+  const equity = roundCnyCents(intent.totalPortfolioEquityCny - (cost?.totalFriction ?? 0));
+  const cashValid = Number.isFinite(intent.availableCashCny) && intent.availableCashCny >= 0;
+  const projectedCashCny = cost && cashValid
+    ? roundCnyCents(intent.availableCashCny + (intent.side === 'BUY' ? -gross : gross) - cost.totalFriction)
+    : null;
+  if (!cashValid || !Number.isFinite(intent.existingPositionValueCny) || intent.existingPositionValueCny < 0) {
+    reasons.push('可用现金或持仓市值无效');
   }
-
-  const equity = intent.totalPortfolioEquityCny;
+  if (projectedCashCny !== null && projectedCashCny < 0) {
+    reasons.push(`预计扣款含费用及滑点，超过可用资金 ¥${intent.availableCashCny.toFixed(2)}，缺口 ¥${(-projectedCashCny).toFixed(2)}`);
+  } else if (intent.side === 'BUY' && projectedCashCny !== null && projectedCashCny < equity * minCash / 100 - 1e-6) {
+    reasons.push(`买入后现金 ¥${projectedCashCny.toFixed(2)} 低于最低现金缓冲 ${minCash}%`);
+  }
   let projectedWeight = 0;
-  if (equity <= 0) {
-    reasons.push('组合总净值必须大于 0，禁止在未知资金规模下下单');
-  } else {
+  if (!Number.isFinite(equity) || equity <= 0) {
+    reasons.push('扣除费用和滑点后的组合净值必须大于 0');
+  } else if (cost && Number.isFinite(intent.existingPositionValueCny)) {
     const newPositionValue =
       intent.side === 'BUY'
         ? intent.existingPositionValueCny + estimatedOrderValueCny
@@ -270,6 +285,9 @@ export function evaluatePreTradeRisk(intent: OrderIntent): RiskCheckDecision {
     upperLimitPrice,
     lowerLimitPrice,
     estimatedOrderValueCny,
+    estimatedFeesCny: cost?.fees.totalCostCny ?? null,
+    estimatedSlippageCny: cost?.slippage ?? null,
+    projectedCashCny,
     projectedWeight,
   };
 }

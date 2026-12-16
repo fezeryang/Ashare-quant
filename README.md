@@ -1,31 +1,26 @@
 # Investment OS — A 股 AI 原生个人投资管理平台
 
-面向中国 A 股、服务个人真实资金投资的 AI 原生投研与资产管理基础设施。当前处于 **M0（现状核查、可行性验证与工程基座初始化）** 阶段。
+### 电脑端后台行情
 
-## 当前运行模式与能力边界
+本机工作站自行采集并校验市场数据。可在任一工作区顶栏查看覆盖、延迟和收盘日期。登录启动、停用与异常检查见[运行手册](docs/operations/RUNBOOK.md)，各模块的价格口径见[行情核验](docs/agents/MARKET_FEED.md)。
 
-- **当前模式**：`M0_FEASIBILITY`（工程基座与真实数据源只读探测）
-- **交易权限**：`DISABLED`（严禁实盘下单；未配置任何券商账户与密钥）
-- **已验证可运行能力**：
-  - 全栈工作站服务（Express + Vite + React，端口 `3000`）
-  - 真实 A 股公共行情与公告只读探测接口（`/api/market/probe`）：实测可访问腾讯实时快照、腾讯前复权日线 K 线、新浪实时快照、东方财富个股快照、巨潮资讯（CNINFO）历史公告查询
-  - 确定性 A 股交易规则、Point-in-Time 时点校验与独立事前风控网关核心引擎（`src/core/ashareRules.ts`）及 `node:test` 单元测试套件
-  - M0 投资工作站桌面界面：系统与环境诊断、A 股真实行情与公告探测台、A 股规则与风控沙箱、开源/数据源登记视图、任务队列与架构交接视图
-- **明确未配置 / 阻塞能力**：
-  - Python 量化计算栈（本容器缺 `pip3` 及 `numpy`/`duckdb`/`akshare`/`cvxpy` 等科学计算包，待 Windows 本机环境就绪）
-  - 券商实时行情与实盘通道（XtQuant/MiniQMT 依赖 Windows 本机券商客户端与用户实盘账户授权）
-  - 组合账簿持久化、非结构化 PDF 解析、AI Agent 研究工具链（规划于 M1–M4 逐步交付）
+Windows V4 工作站将市场指挥台、行情终端、前瞻情报、机会策略、量化建模、组合管理、预测复盘和系统设置放在同一个本机服务中。使用 `RESEARCH_AND_RISK_CONTROL` 模式，实盘委托关闭。
 
 ## 本地启动与验证
 
-```bash
-# 1. 启动 Express + Vite 工作站（http://localhost:3000）
-npm run dev
+在本目录用 PowerShell 7 运行。已安装依赖的工作区无需重装。新环境先安装 Node.js 和项目依赖，当前 Windows 验收使用 Node 22.23.2。
 
-# 2. 运行 A 股规则、风控与行情解析单元测试
+```powershell
+.\workstation.ps1 start
+.\workstation.ps1 status
+```
+
+打开 [市场指挥台](http://127.0.0.1:3014/) 或 [平安银行行情终端](http://127.0.0.1:3014/?space=terminal&symbol=000001.SZ)。`READY` 表示本机服务通过检查。行情日期和可用性以页面显示为准。Tushare 及 DeepSeek 使用服务端配置，切勿将密钥加入代码或截图。
+
+关掉浏览器后服务继续运行。当前登录会话内，守护进程会在 Node 退出后重新启动服务。注销或重启 Windows 后重新执行 `start`。有意关闭用 `./workstation.ps1 stop`，后端改动后用 `./workstation.ps1 restart`。故障处理见 [运行手册](docs/operations/RUNBOOK.md)。
+
+```powershell
 npm test
-
-# 3. TypeScript 静态类型检查与 Vite 构建
 npm run lint
 npm run build
 ```

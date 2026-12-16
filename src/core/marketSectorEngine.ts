@@ -41,7 +41,7 @@ export const BROAD_INDEX_CATALOG: readonly BroadIndexMeta[] = [
   { symbol: '899050.BJ', name: '北证50', prefixed: 'bj899050', category: 'BSE' },
 ];
 
-const ALLOWED_INDEX_HOSTS = new Set(['qt.gtimg.cn', 'web.ifzq.gtimg.cn']);
+const ALLOWED_INDEX_HOSTS = new Set(['tus.sxdata.top']);
 
 /**
  * Enforce strict HTTPS host allowlist for broad index quotes & K-lines (anti-SSRF).
@@ -57,7 +57,7 @@ export function assertSafeMarketIndexUrl(rawUrl: string): URL {
     throw new Error('大盘指数接口仅允许 HTTPS 协议');
   }
   const host = parsed.hostname.toLowerCase();
-  if (!ALLOWED_INDEX_HOSTS.has(host)) {
+  if (!ALLOWED_INDEX_HOSTS.has(host) || parsed.href !== 'https://tus.sxdata.top/tu_share/') {
     throw new Error(`禁止访问非白名单指数域名: ${host}`);
   }
   return parsed;
@@ -242,7 +242,7 @@ export function evaluateBroadIndexSnapshot(
     regimeNote,
     tradeDate: latestBar?.date ?? quote?.eventTime.slice(0, 10) ?? 'UNAVAILABLE',
     origin: quote?.origin ?? (latestBar ? latestBar.origin : 'UNAVAILABLE'),
-    source: quote?.source ?? (latestBar ? latestBar.source : '腾讯行情快照'),
+    source: quote?.source ?? (latestBar ? latestBar.source : 'UNAVAILABLE'),
   };
 }
 
@@ -689,7 +689,7 @@ export function computeDualFeedbackMetrics(params: {
   for (const prev of prevTop20) {
     const today = params.latestBySymbol.get(prev.symbol);
     if (!today) continue;
-    top20Sum += clamp(today.pctChg, -20, 20);
+    top20Sum += today.pctChg;
     top20Cnt += 1;
     if (today.pctChg > 0.01) top20Pos += 1;
   }
@@ -704,7 +704,7 @@ export function computeDualFeedbackMetrics(params: {
     const today = params.latestBySymbol.get(prev.symbol);
     if (!today) continue;
     prevLuCnt += 1;
-    prevLuNextSum += clamp(today.pctChg, -20, 20);
+    prevLuNextSum += today.pctChg;
     const todaySt = evaluateBarLimitState(today, meta.board, meta.stStatus);
     if (todaySt.isLimitUp) prevLuPromoted += 1;
   }
@@ -740,7 +740,7 @@ export function computeDualFeedbackMetrics(params: {
   for (const prev of prevBottom20) {
     const today = params.latestBySymbol.get(prev.symbol);
     if (!today) continue;
-    bot20Sum += clamp(today.pctChg, -20, 20);
+    bot20Sum += today.pctChg;
     bot20Cnt += 1;
     if (today.pctChg >= -1.5) bot20Stable += 1;
   }
@@ -1203,19 +1203,7 @@ export function computeMarketSectorStructure(
   }
 
   // Return distribution histogram (10 buckets)
-  const bucketDefs: Array<{ id: string; label: string; tone: 'up' | 'down' | 'flat'; test: (p: number) => boolean }> = [
-    { id: 'drop_gt7', label: '≤-7%', tone: 'down', test: (p) => p <= -7 },
-    { id: 'drop_5_7', label: '-7~-5%', tone: 'down', test: (p) => p > -7 && p <= -5 },
-    { id: 'drop_3_5', label: '-5~-3%', tone: 'down', test: (p) => p > -5 && p <= -3 },
-    { id: 'drop_1_3', label: '-3~-1%', tone: 'down', test: (p) => p > -3 && p <= -1 },
-    { id: 'drop_0_1', label: '-1~0%', tone: 'down', test: (p) => p > -1 && p < -0.01 },
-    { id: 'flat', label: '平盘', tone: 'flat', test: (p) => Math.abs(p) <= 0.01 },
-    { id: 'rise_0_1', label: '0~+1%', tone: 'up', test: (p) => p > 0.01 && p < 1 },
-    { id: 'rise_1_3', label: '+1~+3%', tone: 'up', test: (p) => p >= 1 && p < 3 },
-    { id: 'rise_3_5', label: '+3~+5%', tone: 'up', test: (p) => p >= 3 && p < 5 },
-    { id: 'rise_5_7', label: '+5~+7%', tone: 'up', test: (p) => p >= 5 && p < 7 },
-    { id: 'rise_gt7', label: '≥+7%', tone: 'up', test: (p) => p >= 7 },
-  ];
+  const bucketDefs = marketReturnBuckets;
   const bucketCounts = new Array<number>(bucketDefs.length).fill(0);
 
   let advancingCount = 0;
@@ -1260,11 +1248,11 @@ export function computeMarketSectorStructure(
     const turnoverCny = row.amountCny > 0 ? row.amountCny : row.close * row.volumeLots * 100;
     totalTurnoverCny += turnoverCny;
 
-    const cappedPct = clamp(row.pctChg, -20, 20);
+    const cappedPct = row.pctChg;
     allPcts.push(cappedPct);
 
-    if (row.pctChg > 0.01) advancingCount += 1;
-    else if (row.pctChg < -0.01) decliningCount += 1;
+    if (row.pctChg > 0) advancingCount += 1;
+    else if (row.pctChg < 0) decliningCount += 1;
     else flatCount += 1;
 
     if (!isNewIpo && limitState.isLimitUp) limitUpCount += 1;
@@ -1305,8 +1293,8 @@ export function computeMarketSectorStructure(
     }
 
     let fiveDayPctChg: number | null = null;
-    if (hist.length >= 2) {
-      const base = hist[0].preClose || hist[0].open;
+    if (hist.length >= 5) {
+      const base = hist[hist.length-5].preClose;
       if (base > 0) fiveDayPctChg = round2(((row.close - base) / base) * 100);
     }
 
@@ -1476,15 +1464,15 @@ export function computeMarketSectorStructure(
     const secPcts: number[] = [];
 
     for (const m of members) {
-      const capped = clamp(m.row.pctChg, -20, 20);
+      const capped = m.row.pctChg;
       secPcts.push(capped);
       pctSum += capped;
       const weight = m.basic?.circMvCny && m.basic.circMvCny > 0 ? m.basic.circMvCny : Math.max(1e6, m.turnoverCny);
       weightedNum += capped * weight;
       weightedDen += weight;
 
-      if (m.row.pctChg > 0.01) adv += 1;
-      else if (m.row.pctChg < -0.01) dec += 1;
+      if (m.row.pctChg > 0) adv += 1;
+      else if (m.row.pctChg < 0) dec += 1;
       else flt += 1;
 
       if (!m.isNewIpo && m.limitState.isLimitUp) lu += 1;
@@ -1494,11 +1482,11 @@ export function computeMarketSectorStructure(
       if (!m.isNewIpo && m.row.pctChg <= -5) bigDrop += 1;
 
       if (m.threeDayPctChg !== null) {
-        threeDaySum += clamp(m.threeDayPctChg, -35, 35);
+        threeDaySum += m.threeDayPctChg;
         threeDayCnt += 1;
       }
       if (m.fiveDayPctChg !== null) {
-        fiveDaySum += clamp(m.fiveDayPctChg, -45, 45);
+        fiveDaySum += m.fiveDayPctChg;
         fiveDayCnt += 1;
       }
       secTurnover += m.turnoverCny;
@@ -1896,7 +1884,7 @@ export function computeMarketSectorStructure(
     oversoldBounceCandidates,
     coverageNote:
       input.dataScope === 'FULL_MARKET_TUSHARE'
-        ? `真实全市场覆盖：${universeCount} 只 A 股 · ${allSectors.length} 个行业板块（领涨 ${risingSectorCount} / 领跌 ${fallingSectorCount}）· 8 大宽基指数实时同步；策略模型已按 2026 多板宽与动态量能口径校准。`
+        ? `真实全市场覆盖：${universeCount} 只 A 股 · ${allSectors.length} 个行业板块（领涨 ${risingSectorCount} / 领跌 ${fallingSectorCount}）· 行业至少 3 只成分股，未分类不计入行业。策略为研究规则，未经样本外校准。`
         : `本地缓存样本覆盖：${universeCount} 只标的 · ${allSectors.length} 个行业；点击「同步大盘与全板块」可拉取完整 5,500+ A 股全市场数据。`,
     syncedAt,
   };
@@ -2041,3 +2029,17 @@ export function buildSectorConstituentChartPoints(
   };
 }
 
+
+export const marketReturnBuckets: Array<{ id: string; label: string; tone: 'up' | 'down' | 'flat'; test: (p: number) => boolean }> = [
+    { id: 'drop_gt7', label: '≤-7%', tone: 'down', test: (p) => p <= -7 },
+    { id: 'drop_5_7', label: '-7~-5%', tone: 'down', test: (p) => p > -7 && p <= -5 },
+    { id: 'drop_3_5', label: '-5~-3%', tone: 'down', test: (p) => p > -5 && p <= -3 },
+    { id: 'drop_1_3', label: '-3~-1%', tone: 'down', test: (p) => p > -3 && p <= -1 },
+    { id: 'drop_0_1', label: '-1~0%', tone: 'down', test: (p) => p > -1 && p < 0 },
+    { id: 'flat', label: '平盘', tone: 'flat', test: (p) => p === 0 },
+    { id: 'rise_0_1', label: '0~+1%', tone: 'up', test: (p) => p > 0 && p < 1 },
+    { id: 'rise_1_3', label: '+1~+3%', tone: 'up', test: (p) => p >= 1 && p < 3 },
+    { id: 'rise_3_5', label: '+3~+5%', tone: 'up', test: (p) => p >= 3 && p < 5 },
+    { id: 'rise_5_7', label: '+5~+7%', tone: 'up', test: (p) => p >= 5 && p < 7 },
+    { id: 'rise_gt7', label: '≥+7%', tone: 'up', test: (p) => p >= 7 },
+  ];

@@ -1,5 +1,73 @@
 # HANDOFF.md — 跨会话恢复与交接入口
 
+## 2026-12-16 · 多平台人气与跨行业主线
+
+先只读 GET /api/market-structure/cross-themes，核对 scan.id 与 report.scanId。prior 用于旧报告。更新数据与发起计费研究分开。回归 python -X utf8 docs/quality/cross_verify.py。见[研究与验证记录](agents/STRATEGY_05.md)。
+
+## 2026-12-16 · 题材传导与深度回撤
+
+题材页按 snapshotId 和题材 ID 匹配 AI 报告。同步收盘会生成独立五日序列。全市场领涨领跌榜可直达回撤面板。检查已存研究使用只读 GET，不重复发起计费。 见[研究与验证记录](agents/STRATEGY_04.md)。
+
+## 2026-12-16 · FEED-01 工作站行情
+
+正式 3014 由守护进程持续采集，不依赖页面。先读[开盘实测](agents/MARKET_FEED.md)。本次截止 #736，#688 后为计划重启，#689 开始有 source_batches。继续用 [只读脚本](quality/feed_session.py) 和 [运行手册](operations/RUNBOOK.md) 核对后续交易时段、双源 429、超时和 899050.BJ 的原始缺项。不要把 PARTIAL、旧批次最后报价时间或桌面轮询频次当作完整实时覆盖。快捷方式现有目标存在，实际登录自启未测。保留 Review。
+
+## 2026-12-15 · 龙头研究与场内外观察
+
+工作站 3014 打开 /?space=strategy。查阅两份同日归档和「盘中观察与收盘对照」。核验可运行 python -X utf8 docs/quality/leader_verify.py，刷新行情不重复调用模型。后续优先检查交易日切换、名单变动和行情覆盖。 见[实测与口径](agents/LEADER_DESK.md)。
+
+## 2026-12-15 · 修复后接手
+
+阅读[修复记录](reports/CORE_REPAIR_2026-12-15.md)，当前证据在项目上级 .acceptance/product-recheck-20261215/，桌面复现依赖首轮 3015 预览副本的早期行情和日历。3016 为新版隔离预览。3014 正式工作站已在其他工作中重启，未在该端口重跑账簿写入。迁移前保留账簿备份。下一步优先补证券历史状态、独立持仓归因和模型评价。
+
+## 2026-12-15 · 审核后接手
+
+先看[审核报告第 1、7、8 节](reports/PRODUCT_AUDIT_2026-12-15.md)和[任务 AUD-01 至 AUD-04](TASKS.md)。原始结果位于工作区上级 `.acceptance/product-audit-20261215/`，按新目录复测，勿覆盖原证据。优先在隔离账簿复现 P7/P8、P1 至 P4，再查 D1/D2、Q1 至 Q5、V1 至 V5。AI-04 的 81 个切片已能完整组装，仍需端到端引用验收。审核未修改业务实现和正式账簿，保持实盘关闭。
+
+## 2026-12-15 · 盘中行情时间
+
+从 /?space=terminal&symbol=000001.SZ 核对报价、日线盘中柱和详情的源时间。连续交易时可运行 python docs/quality/live_market_verify.py 检查刷新、网络失败和恢复。研究时点不得直接替换为盘中时点。 见[行情记录](agents/LIVE_MARKET.md)。
+
+## 2026-12-15 · 电脑端界面范围
+
+后续所有界面工作只考虑电脑端。按 AGENTS.md 和质量测试计划执行，无需手机端设计与验收。
+
+## 2026-12-15 · 机会策略
+
+打开 /?space=strategy&view=themes。新收盘批次需点击「补取研究材料」生成五日排名。分批补取不会触发模型。切换至「最新材料」按请求时点研究，选择「仅快照时点」只使用行情同步时已知的信息。保留旧版档案。 见[题材验证记录](agents/STRATEGY_RESEARCH.md)。
+
+访问 /?space=strategy 或 /?space=strategy&view=ai-diagnosis。重载可回读报告，模型按用量计费。复测脚本不产生推理费用。后续应优先核对名称与 ST 字段冲突及财报时间覆盖。 见[验证记录](agents/STRATEGY_RESEARCH.md)。
+
+## 2026-12-15 · 真实 DeepSeek 情报对照
+
+3014 保持运行。复核时先查看报告中的三只股票和对应任务，不需要再次付费。12 月 16、18、22 日各日收盘后可用本地 Tushare 未复权日线检查短期记录。复核公告引用缺口和股吧未说明项。 见[三股实测](reports/DeepSeek-2026-12-15.md)。
+
+## 2026-12-15 · 实时情报与个股影响
+
+访问 http://127.0.0.1:3014/?space=intel&symbol=000001.SZ&view=impact 。情报发现可暂停监测。用 python docs/quality/stock_impact_verify.py 检查当前样本，示例股票的事件可能滚出时间窗。继续关注限流、公司简称变更与舆论分类抽样质量。 详见[实现与验证](agents/LIVE_INTELLIGENCE.md)。
+
+
+## Windows V4 当前交接 · 2026-12-14
+
+1. 工作目录 `E:\AIprojects\Investment-OS\Ashare-quant`，先读 AGENTS、STATUS、TASKS、PLAN 和上级目录 V4 规范。分支 `rebuild/v4-workstation`，基线 `028127c858411a1977c32da45f14b6ca4a4ec3c1`。旧目录 `Ashare-quant-main` 及 `../.recovery-terminal-20261214004444` 保留。当前未提交文件包含其他阶段成果。
+2. `./workstation.ps1 status`，需要时 `./workstation.ps1 start`，后端变动后 `./workstation.ps1 restart`。脚本读取本机配置，勿输出密钥。打开 `http://127.0.0.1:3014/?space=terminal&symbol=000001.SZ`。详见验收矩阵和 `agents/V4_TERMINAL.md`。
+   `READY` 和数字 `watch` 分别表示健康检查通过和守护进程存在。关浏览器无需停止服务。注销后重启脚本。隔离恢复脚本不可用于真实账簿故障注入。
+3. 下一轮按 AI 真实实验队列执行：先做 AI-03 持仓隔离独立复核、AI-04 公告全文覆盖修复和 AI-07 时点冻结；P0 通过后再回到 R1-05、R2-02、R3-02 的剩余验收。现有快照只录得一帧，分钟回看可选日期。浏览器候选仅本机保存，不能代替服务端冻结。不要重跑上级目录的开发替换脚本。
+4. 浏览器脚本在 `docs/quality/terminal_*.py`，依赖本地服务和 Playwright Chrome。`terminal_disclosure.py` 会读取并归档公开 PDF，`terminal_audit.py --sync` 使用行情请求额度。脚本不提交真实预测或交易。
+
+## AI 真实实验交接 · 2026-12-14
+
+1. 真实实验结果与缺口见 `docs/reports/AI_REAL_EXPERIMENT_2026-12-14.md`；结果文件为 `../.acceptance/ai/disclosure.json`，最新全量测试为 `../.acceptance/ai/test-2.log`。
+2. 下一轮先做 AI-03 持仓隔离独立复核和 AI-04 公告全文覆盖修复；不要把当前 7 条第 1 页引用当作 3 页公告已完整进入模型上下文的证据。
+3. 随后完成 AI-07 时点冻结，再完成 AI-05 图表证据 manifest 与 AI-06 公告/事件/催化剂/预测版本链。P0 未通过前不扩展 P2 群体推演或自动研究。
+4. 当前服务仍通过 `./workstation.ps1 status` 检查；真实交易保持 `DISABLED`，任何持仓验证使用隔离测试账簿，不写真实账簿。
+5. 本轮验证：`npm test` 136/136、`npm run build` 通过；
+`npm run lint` 被 `src/components/IntelligenceRadar.tsx` 的 `eastmoney` 来源映射类型错误阻塞，进入 AI-08 前置修复。
+
+---
+
+## 历史版本记录 · 以下环境和结论仅供追溯
+
 > 新会话启动时，请按顺序读取：`AGENTS.md` → `docs/STATUS.md` → `docs/HANDOFF.md` → `docs/TASKS.md`。
 
 ## 1. 已完成工作

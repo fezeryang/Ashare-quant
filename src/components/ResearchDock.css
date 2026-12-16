@@ -1,0 +1,59 @@
+.rd {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 440px;
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+.rd > header, .rd > footer, .rd-body { padding: 12px 16px; }
+.rd > header, .rd-tools { border-bottom: 1px solid var(--line); }
+.rd > footer { border-top: 1px solid var(--line); }
+.rd h2 { margin-top: 8px; font: 600 17px/1.6 var(--font-mono); }
+.rd h2 span { font: 500 12px var(--font-sans); color: var(--muted); }
+.rd b { font-size: 13px; font-weight: 600; }
+.rd small { display: block; font-size: 11px; color: var(--muted); margin: 4px 0; }
+.rd-line { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.rd button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 5px 7px;
+  color: var(--muted);
+  border-radius: 4px;
+}
+.rd button:hover, .rd button[aria-pressed=true], .rd .rd-deep { color: var(--accent); background: var(--accent-bg); }
+.rd button:disabled { opacity: .6; }
+.rd-tools { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 8px; }
+.rd-tools button { color: var(--ink); padding-inline: 0; }
+.rd-tools svg, .rd [role=alert], .rd strong, .rd a[href] { color: var(--accent); }
+.rd-body { flex: 1; overflow-y: auto; }
+.rd-body p { margin: 10px 0; }
+.rd-body article:not(.fl-record), .rd-body details:not(.fl details), .rd-path { border-top: 1px solid var(--line); padding: 9px 0; }
+.rd-body details button { width: 100%; justify-content: flex-start; font-size: 11px; }
+.rd-body summary svg { display: inline; margin-right: 4px; }
+.rd-body a:hover { text-decoration: underline; }
+.rd-body dl:not(.fl dl), .rd-prices { display: grid; gap: 6px; margin-bottom: 14px; }
+.rd-body dl:not(.fl dl) { grid-template-columns: 1fr auto; align-items: center; }
+.rd-body dd:not(.fl dd) { text-align: right; font: 600 17px var(--font-mono); }
+.rd-prices { grid-template-columns: repeat(4, 1fr); color: var(--muted); }
+.rd-prices b { color: var(--ink); display: block; font: 500 13px/1.6 var(--font-mono); }
+.rd > footer textarea { width: 100%; padding: 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; resize: vertical; max-height: 130px; }
+.rd .rd-deep { white-space: nowrap; }
+.rd .rd-deep:hover { color: var(--bg); background: var(--accent); }
+.rd .rd-bars { overflow: auto; max-height: 196px; margin: 6px 0; }
+.rd .rd-bars table { width: 100%; font: 11px/1.9 var(--font-mono); text-align: right; white-space: nowrap; }
+.rd .rd-bars :is(td,th) { padding-right: 6px; border-bottom: 1px solid var(--line); }
+.rd .rd-bars th { position: sticky; top: 0; background: var(--panel); }
+.rd summary { cursor: pointer; }
+.rd-candidates label { display: block; color: var(--muted); }
+.rd-candidates select { width: 100%; margin: 4px 0 8px; padding: 5px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
+.rd-candidates > button { width: 100%; }
+.rd .rd-candidates [role=status] { text-align: center; }
+.rd .rd-body { min-height: 0; }
+.rd .rd-ledger { margin: auto; width: min(1050px, 96vw); max-height: 93dvh; background: var(--panel); color: var(--ink); padding: 10px; border: 1px solid var(--line); border-radius: 6px; }
+.rd .rd-ledger::backdrop { background: rgb(0 0 0 / 52%); }
+.rd .rd-ledger > .rd-dismiss { display: flex; margin: 0 0 6px auto; width: auto; }

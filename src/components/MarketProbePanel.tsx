@@ -1,3 +1,5 @@
+import {useLiveQuote} from './useLiveMarket';
+import {localTime} from './terminal/TerminalSides';
 import React, { useEffect, useState } from 'react';
 import { RefreshCw, ExternalLink, AlertCircle, CheckCircle2 } from 'lucide-react';
 import type { MarketProbeBundle } from '../domain/types';
@@ -47,7 +49,11 @@ export const MarketProbePanel: React.FC = () => {
     }
   };
 
+  const sequence=React.useRef(0);
   const runProbe = async (targetSymbol: string) => {
+    const current=++sequence.current;
+    setActiveSymbol(targetSymbol.toUpperCase());
+    setBundle(null);
     setLoading(true);
     setError(null);
     try {
@@ -56,13 +62,13 @@ export const MarketProbePanel: React.FC = () => {
       if (!res.ok) {
         throw new Error(data.error || `HTTP ${res.status}`);
       }
+      if(current!==sequence.current)return;
       setBundle(data as MarketProbeBundle);
-      setActiveSymbol(targetSymbol.toUpperCase());
       void loadTushareStatus();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '探测请求失败');
+      if(current===sequence.current)setError(err instanceof Error ? err.message : '探测请求失败');
     } finally {
-      setLoading(false);
+      if(current===sequence.current)setLoading(false);
     }
   };
 
@@ -93,14 +99,15 @@ export const MarketProbePanel: React.FC = () => {
     void loadTushareStatus();
   }, []);
 
-  const snap = bundle?.primarySnapshot;
+  const live=useLiveQuote(activeSymbol);
+  const snap=live.quote??bundle?.primarySnapshot;
 
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-4 border-b border-slate-200 pb-5 dark:border-slate-800 lg:flex-row lg:items-end lg:justify-between">
         <div>
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            真实性标签：REAL_PUBLIC_PROBE · 公开只读探测 + Tushare 中转代理 · 故障显式报错不造假
+            股票行情与基本面 · Tushare HTTPS 中转　公告 · 巨潮资讯
           </p>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
             A 股真实行情与公告接口探测台
@@ -164,9 +171,10 @@ export const MarketProbePanel: React.FC = () => {
         </div>
       )}
 
+      {live.error&&<p role="alert">{live.quote?'STALE':'UNAVAILABLE'} · {live.error}</p>}
       {/* Primary Snapshot Card */}
       <div className="rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
-        {loading && !bundle ? (
+        {loading && !bundle && !snap ? (
           <div className="space-y-3">
             <div className="h-6 w-48 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
             <div className="h-10 w-64 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
@@ -183,7 +191,8 @@ export const MarketProbePanel: React.FC = () => {
                 <span aria-hidden="true">·</span>
                 <span className="font-mono">{snap.origin}</span>
                 <span aria-hidden="true">·</span>
-                <span>行情时间 {snap.eventTime}</span>
+                <span>行情时间 {localTime(snap.eventTime)}（上海）</span>
+                <span>{live.label??(live.error?'盘中不可用 · 收盘':'收盘记录')} · 接收 {localTime(snap.receivedTime)}</span>
               </div>
               <div className="mt-2 flex items-baseline gap-4">
                 <h2 className="text-2xl font-semibold text-slate-900 dark:text-slate-100">
@@ -290,7 +299,7 @@ export const MarketProbePanel: React.FC = () => {
       <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 dark:border-slate-800">
           <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-            多源实时探活与故障透明日志
+            Tushare 请求与故障日志
           </h3>
           {bundle && (
             <span className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums">
@@ -406,7 +415,7 @@ export const MarketProbePanel: React.FC = () => {
                 {(!bundle || bundle.dailyBars.length === 0) && (
                   <tr>
                     <td colSpan={6} className="px-4 py-6 text-center text-slate-500 dark:text-slate-400">
-                      暂无日线数据返回（如为北交所或新股可能暂未被腾讯前复权接口收录）
+                      未取得 Tushare 日线或完整复权因子
                     </td>
                   </tr>
                 )}

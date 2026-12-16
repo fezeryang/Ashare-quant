@@ -90,7 +90,7 @@ test('computePortfolioState rejects T+0 selling of newly bought shares and marks
       priceCny: 0,
       feeCny: 0,
       taxCny: 0,
-      cashDeltaCny: 50000,
+      cashDeltaCny: 500000,
       note: '',
       createdAt: '2026-12-07T09:00:00Z',
     },
@@ -132,4 +132,18 @@ test('computePortfolioState rejects T+0 selling of newly bought shares and marks
   assert.equal(noPriceState.totalMarketValueCny, null);
   assert.equal(noPriceState.totalEquityCny, null);
   assert.equal(noPriceState.positions[0].marketPriceCny, null);
+  assert.throws(() => computePortfolioState(badEntries, {}, '2026-12-08'), /T\+1/);
+  const withPriorLot = [
+    badEntries[0], { ...badEntries[1], id: 2 },
+    { ...badEntries[1], id: 3, tradeDate: '2026-12-08' },
+    { ...badEntries[2], id: 4, tradeDate: '2026-12-08' },
+  ];
+  const held = computePortfolioState(withPriorLot, {}, '2026-12-08').positions[0];
+  assert.equal(held.totalShares, 100);
+  assert.equal(held.sellableShares, 0);
+  assert.equal(computePortfolioState(withPriorLot, {}, '2026-12-09').positions[0].sellableShares, 100);
+  assert.throws(() => computePortfolioState([
+    { ...badEntries[0], tradeDate: '2026-12-04', entryType: 'WITHDRAW', cashDeltaCny: -100 },
+    badEntries[0],
+  ], {}, '2026-12-08'), /现金不足/);
 });

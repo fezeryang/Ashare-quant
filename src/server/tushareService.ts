@@ -18,9 +18,16 @@ import type {
   StockDailyBasicMetrics,
 } from '../domain/types.ts';
 import type { InvestmentStore } from './storage.ts';
+import { completedDay } from './relayHistory.ts';
+import { createHash } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { SharedTushareBudget } from './tushareBudget.ts';
+import { isHistoricalDate, validatedBars } from './marketDataQuality.ts';
 
 let cachedClient: TushareProxyClient | null = null;
 let cachedSignature = '';
+let budget: SharedTushareBudget | undefined;
 
 function readRuntimeSettings() {
   const token = (process.env.TUSHARE_TOKEN || '').trim();
@@ -38,7 +45,7 @@ function readRuntimeSettings() {
       ? Math.min(5, Math.floor(maxRetriesRaw))
       : DEFAULT_TUSHARE_MAX_RETRIES;
   const retryDelayMs =
-    Number.isFinite(retryDelayRaw) && retryDelayRaw >= 1000
+    Number.isFinite(retryDelayRaw) && retryDelayRaw >= 30_000
       ? Math.floor(retryDelayRaw)
       : DEFAULT_TUSHARE_RETRY_DELAY_MS;
 
@@ -47,9 +54,17 @@ function readRuntimeSettings() {
 
 export function getTushareClient(): TushareProxyClient {
   const cfg = readRuntimeSettings();
-  const sig = `${cfg.apiUrl}|${cfg.token ? 'SET' : 'EMPTY'}|${cfg.maxRequestsPerMinute}|${cfg.maxRetries}|${cfg.retryDelayMs}|${cfg.token.length}`;
+  const sig = `${cfg.apiUrl}|${cfg.token ? 'SET' : 'EMPTY'}|${cfg.maxRequestsPerMinute}|${cfg.maxRetries}|${cfg.retryDelayMs}|${createHash('sha256').update(cfg.token).digest('hex')}`;
   if (!cachedClient || cachedSignature !== sig) {
-    cachedClient = new TushareProxyClient(cfg);
+    budget?.close();
+    budget = undefined;
+    if (cfg.token) {
+      if (cfg.apiUrl !== DEFAULT_TUSHARE_PROXY_URL) throw new Error('仅允许指定的 Tushare HTTPS 中转地址');
+      const dataDir = resolve(import.meta.dirname, '../../data');
+      mkdirSync(dataDir, { recursive: true });
+      budget = new SharedTushareBudget(resolve(dataDir, 'tushare-budget.sqlite'), cfg.maxRequestsPerMinute);
+    }
+    cachedClient = new TushareProxyClient({ ...cfg, sharedBudget: budget });
     cachedSignature = sig;
   }
   return cachedClient;
@@ -98,11 +113,13 @@ export async function syncTushareStockDirectory(
   const res = await client.callApi(
     'stock_basic',
     { exchange: '', list_status: 'L' },
-    'ts_code,symbol,name,area,industry,market,list_date',
+    'ts_code,symbol,name,area,industry,market,list_date,cnspell',
     { timeoutMs: 20_000 },
   );
   const rows = parseTushareStockBasic(res.table);
-  const syncedCount = store.bulkUpsertInstruments(rows);
+  if(res.table.data?.has_more||rows.length<1000||new Set(rows.map(r=>r.symbol)).size!==rows.length||
+    rows.length<store.radarDirectory().length*.99||rows.some(r=>!r.listDate))throw Error('stock_basic 行数不足、重复或截断，保留原目录');
+  const syncedCount = store.bulkUpsertInstruments(rows,true);
   const metrics = store.getOverviewMetrics();
   return {
     syncedCount,
@@ -136,6 +153,9 @@ export async function syncTushareTradeCalendar(
     { timeoutMs: 15_000 },
   );
   const calRows = parseTushareTradeCal(res.table);
+  if(res.table.data?.has_more||!calRows.length||new Set(calRows.map(r=>r.calDate)).size!==calRows.length||
+    calRows.some(r=>r.exchange!=='SSE'||r.pretradeDate&&r.pretradeDate>=r.calDate))
+    throw Error('trade_cal 存在无效、跨市场或重复记录');
   const savedCount = store.saveTradingCalendar(calRows);
   return { savedCount, attempts: res.attempts, latencyMs: res.latencyMs };
 }
@@ -149,12 +169,13 @@ export async function fetchTushareDailyBars(
   rawSymbol: string,
   adjustment: AdjustmentType = 'QFQ',
   lookbackDays = 240,
+  requiredClose?:{day:string;price:number},
 ): Promise<DailyBar[]> {
   const client = getTushareClient();
   if (!client.isConfigured()) return [];
 
   const parsed = parseAShareSymbol(normalizeAShareSymbolInput(rawSymbol));
-  const endDate = new Date();
+  const endDate = new Date(completedDay());
   const startDate = new Date(endDate.getTime() - lookbackDays * 86_400_000);
   const params = {
     ts_code: parsed.symbol,
@@ -162,15 +183,33 @@ export async function fetchTushareDailyBars(
     end_date: formatDateYyyymmdd(endDate),
   };
 
-  const dailyRes = await client.callApi('daily', params, undefined, { timeoutMs: 15_000 });
-  let adjTable = null;
-  if (adjustment === 'QFQ') {
-    const adjRes = await client.callApi('adj_factor', params, undefined, { timeoutMs: 15_000 });
-    adjTable = adjRes.table;
+  const callOptions=requiredClose?{timeoutMs:15000,maxRetries:0}:{timeoutMs:15000};
+  const [dailyRes, adjRes] = await Promise.all([
+    client.callApi('daily', params, undefined, callOptions),
+    adjustment === 'QFQ' ? client.callApi('adj_factor', params, undefined, callOptions) : null,
+  ]);
+  const adjTable = adjRes?.table ?? null;
+  for (const table of [dailyRes.table, adjTable]) {
+    if (!table?.data) continue;
+    const code=table.data.fields.indexOf('ts_code');
+    const date=table.data.fields.indexOf('trade_date');
+    if (table.data.has_more || table.data.items.some(row=>row[code]!==parsed.symbol || String(row[date])>params.end_date))
+      throw new Error('Tushare 数据截断、证券或日期不匹配');
   }
 
-  const bars = parseTushareDailyAndAdj(dailyRes.table, adjTable, adjustment);
+  const bars = validatedBars(parseTushareDailyAndAdj(dailyRes.table, adjTable, adjustment));
+  if(requiredClose){
+    const last=bars.at(-1);
+    if(!last||last.date!==requiredClose.day||last.adjustment!=='QFQ'||
+      Math.abs(last.close-requiredClose.price)>.0049||bars.length!==dailyRes.table.data?.items.length||
+      new Set(bars.map(b=>b.date)).size!==bars.length)
+      throw Error('前复权序列与当期收盘截面不符');
+  }
   if (bars.length > 0) {
+    if (adjustment==='QFQ') {
+      const raw=validatedBars(parseTushareDailyAndAdj(dailyRes.table,null,'NONE'));
+      store.saveDailyBars(parsed.symbol,'day',raw);
+    }
     store.saveDailyBars(parsed.symbol, 'day', bars);
     store.recordQualityEvent(
       'tushare-proxy',
@@ -191,7 +230,7 @@ export async function probeTushareConnection(rawSymbol = '600519.SH'): Promise<E
   if (!status.configured) {
     return {
       id: 'tushare-proxy',
-      name: 'Tushare 中转代理接口 (stock_basic / trade_cal / daily)',
+      name: 'Tushare HTTPS 中转 · daily',
       url: status.apiUrl,
       status: 'ERROR',
       httpStatus: null,
@@ -211,11 +250,11 @@ export async function probeTushareConnection(rawSymbol = '600519.SH'): Promise<E
       'daily',
       { ts_code: parsed.symbol, start_date: start, end_date: today },
       undefined,
-      { maxRetries: 1, retryDelayMs: 1000, timeoutMs: 8000 },
+      { timeoutMs: 8000 },
     );
     return {
       id: 'tushare-proxy',
-      name: 'Tushare 中转代理接口 (stock_basic / trade_cal / daily)',
+      name: 'Tushare HTTPS 中转 · daily',
       url: status.apiUrl,
       status: 'OK',
       httpStatus: 200,
@@ -228,7 +267,7 @@ export async function probeTushareConnection(rawSymbol = '600519.SH'): Promise<E
   } catch (err) {
     return {
       id: 'tushare-proxy',
-      name: 'Tushare 中转代理接口 (stock_basic / trade_cal / daily)',
+      name: 'Tushare HTTPS 中转 · daily',
       url: status.apiUrl,
       status: 'ERROR',
       httpStatus: null,
@@ -272,12 +311,15 @@ export async function bootstrapTushareIfNeeded(store: InvestmentStore): Promise<
 export async function fetchTushareDailyBasic(
   store: InvestmentStore,
   rawSymbol: string,
+  onFallback?: (reason:string)=>void,
 ): Promise<StockDailyBasicMetrics | null> {
   const parsed = parseAShareSymbol(normalizeAShareSymbolInput(rawSymbol));
-  const cached = store.getDailyBasic(parsed.symbol);
+  const stored = store.getDailyBasic(parsed.symbol);
+  const cached = stored && isHistoricalDate(stored.tradeDate,completedDay()) ? stored : null;
   const client = getTushareClient();
   if (!client.isConfigured()) {
-    return cached;
+    onFallback?.('未配置 Tushare');
+    return cached ? {...cached,origin:'DELAYED'} : null;
   }
 
   // Skip index symbols (`000001.SH`, `399001.SZ`, etc.) that don't have equity daily_basic rows
@@ -286,7 +328,7 @@ export async function fetchTushareDailyBasic(
   }
 
   try {
-    const endDate = new Date();
+    const endDate = new Date(completedDay());
     const startDate = new Date(endDate.getTime() - 21 * 86_400_000);
     const res = await client.callApi(
       'daily_basic',
@@ -296,16 +338,16 @@ export async function fetchTushareDailyBasic(
         end_date: formatDateYyyymmdd(endDate),
       },
       'ts_code,trade_date,close,turnover_rate_f,volume_ratio,pe_ttm,pb,ps_ttm,dv_ttm,total_mv,circ_mv',
-      { maxRetries: 1, retryDelayMs: 1000, timeoutMs: 8000 },
+      { timeoutMs: 8000 },
     );
     const parsedMetrics = parseTushareDailyBasic(res.table, parsed.symbol);
-    if (parsedMetrics) {
+    if (parsedMetrics && isHistoricalDate(parsedMetrics.tradeDate,completedDay())) {
       store.saveDailyBasic(parsedMetrics);
       return parsedMetrics;
     }
+    onFallback?.('未取得有效估值');
   } catch {
-    // Graceful degradation to cached SQLite valuation snapshot or null (never fake metrics)
+    onFallback?.('估值请求失败，请检查授权或连接');
   }
-
-  return cached;
+  return cached ? {...cached,origin:'DELAYED'} : null;
 }

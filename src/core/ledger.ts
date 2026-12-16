@@ -1,34 +1,7 @@
-import { roundCnyCents } from './ashareRules.ts';
+import { roundCnyCents } from './tradeCosts.ts';
 import type { ComputedPortfolioState, LedgerEntry, PositionView } from '../domain/types.ts';
 
-export interface FeeSchedule {
-  commissionRate: number; // e.g., 0.00025 (万2.5)
-  minCommissionCny: number; // e.g., 5.0
-  stampDutySellRate: number; // e.g., 0.0005 (千0.5 卖出单边)
-  transferFeeRate: number; // e.g., 0.00001 (十万分之1)
-}
-
-export const DEFAULT_ASHARE_FEES: FeeSchedule = {
-  commissionRate: 0.00025,
-  minCommissionCny: 5,
-  stampDutySellRate: 0.0005,
-  transferFeeRate: 0.00001,
-};
-
-export function estimateAShareFees(
-  side: 'BUY' | 'SELL',
-  grossAmountCny: number,
-  schedule: FeeSchedule = DEFAULT_ASHARE_FEES,
-): { commissionCny: number; stampDutyCny: number; transferFeeCny: number; totalCostCny: number } {
-  const commissionCny = roundCnyCents(
-    Math.max(schedule.minCommissionCny, grossAmountCny * schedule.commissionRate),
-  );
-  const stampDutyCny =
-    side === 'SELL' ? roundCnyCents(grossAmountCny * schedule.stampDutySellRate) : 0;
-  const transferFeeCny = roundCnyCents(grossAmountCny * schedule.transferFeeRate);
-  const totalCostCny = roundCnyCents(commissionCny + stampDutyCny + transferFeeCny);
-  return { commissionCny, stampDutyCny, transferFeeCny, totalCostCny };
-}
+export { DEFAULT_ASHARE_FEES, estimateAShareFees, type FeeSchedule } from './tradeCosts.ts';
 
 /**
  * Deterministic Double-Entry Portfolio Ledger Engine.
@@ -39,7 +12,7 @@ export function estimateAShareFees(
  */
 export function computePortfolioState(
   entries: readonly LedgerEntry[],
-  latestPrices: Record<string, { price: number; name?: string; source?: string }>,
+  latestPrices: Record<string, { price: number; name?: string; source?: string; eventTime?:string }>,
   asOfDate: string,
 ): ComputedPortfolioState {
   const sorted = [...entries].sort((a, b) => {
@@ -57,7 +30,8 @@ export function computePortfolioState(
   interface InternalLot {
     symbol: string;
     totalShares: number;
-    t0FrozenShares: number; // bought on asOfDate
+    t0FrozenShares: number;
+    frozenDate: string;
     costBasisCny: number;
   }
 
@@ -88,12 +62,13 @@ export function computePortfolioState(
         symbol: entry.symbol,
         totalShares: 0,
         t0FrozenShares: 0,
+        frozenDate: entry.tradeDate,
         costBasisCny: 0,
       };
       lot.totalShares += entry.quantity;
-      if (entry.tradeDate === asOfDate) {
-        lot.t0FrozenShares += entry.quantity;
-      }
+      if (lot.frozenDate !== entry.tradeDate) lot.t0FrozenShares = 0;
+      lot.frozenDate = entry.tradeDate;
+      lot.t0FrozenShares += entry.quantity;
       lot.costBasisCny = roundCnyCents(lot.costBasisCny + gross + totalCost);
       holdings.set(entry.symbol, lot);
     } else if (entry.entryType === 'SELL' && entry.symbol) {
@@ -101,7 +76,7 @@ export function computePortfolioState(
       if (!lot) {
         throw new Error(`账簿异常：${entry.symbol} 在 ${entry.tradeDate} 无持仓可卖`);
       }
-      const sellableBefore = lot.totalShares - (entry.tradeDate === asOfDate ? lot.t0FrozenShares : 0);
+      const sellableBefore = lot.totalShares - (entry.tradeDate === lot.frozenDate ? lot.t0FrozenShares : 0);
       if (entry.quantity > sellableBefore) {
         throw new Error(
           `账簿违反 T+1 或持仓不足：${entry.symbol} 尝试卖出 ${entry.quantity} 股，可用仅 ${sellableBefore} 股`,
@@ -122,6 +97,9 @@ export function computePortfolioState(
         holdings.set(entry.symbol, lot);
       }
     }
+    if (!Number.isFinite(cashCny) || cashCny < 0) {
+      throw new Error(`账簿现金不足，${entry.tradeDate} 第 ${entry.id} 笔后余额 ${cashCny} 元`);
+    }
   }
 
   const positions: PositionView[] = [];
@@ -129,6 +107,7 @@ export function computePortfolioState(
   let totalUnrealizedPnlCny: number | null = 0;
 
   for (const lot of holdings.values()) {
+    if (lot.frozenDate !== asOfDate) lot.t0FrozenShares = 0;
     const sellableShares = Math.max(0, lot.totalShares - lot.t0FrozenShares);
     const avgCostCny = lot.totalShares > 0 ? roundCnyCents(lot.costBasisCny / lot.totalShares) : 0;
     const quote = latestPrices[lot.symbol];
@@ -167,6 +146,7 @@ export function computePortfolioState(
       unrealizedPnlCny,
       unrealizedPnlPct,
       priceSource: quote?.source || 'UNAVAILABLE',
+      marketPriceAsOf: quote?.eventTime??null,
       weightPct: null, // populated below if totalEquity known
     });
   }

@@ -19,12 +19,14 @@ export function parseTencentQuote(
   const match = /="([^"]+)"/.exec(rawText);
   if (!match) return null;
   const parts = match[1].split('~');
-  if (parts.length < 38) return null;
+  if (parts.length < 38 || parts[2] !== symbol.slice(0, 6)) return null;
 
   const lastPrice = toNullableNumber(parts[3]);
   const prevClose = toNullableNumber(parts[4]);
   const openPrice = toNullableNumber(parts[5]);
-  const volumeLots = toNullableNumber(parts[6]);
+  // Tencent reports STAR volume in shares, main board/ChiNext/BSE in lots.
+  const rawVolume = toNullableNumber(parts[6]);
+  const volumeLots = rawVolume === null ? null : rawVolume / (/^68[89]\d{3}\.SH$/.test(symbol) ? 100 : 1);
   const bid1 = toNullableNumber(parts[9]);
   const ask1 = toNullableNumber(parts[19]);
   const rawTime = parts[30] || '';
@@ -54,8 +56,8 @@ export function parseTencentQuote(
     eventTime: formattedEventTime,
     receivedTime,
     latencyMs,
-    bid1,
-    ask1,
+    bid1: bid1 && bid1 > 0 ? bid1 : null,
+    ask1: ask1 && ask1 > 0 ? ask1 : null,
   };
 }
 
@@ -102,13 +104,13 @@ export function parseSinaQuote(
     highPrice,
     lowPrice,
     changePct,
-    volumeLots: volumeShares !== null ? Math.round(volumeShares / 100) : null,
+    volumeLots: volumeShares !== null ? volumeShares / 100 : null,
     turnoverCny,
     eventTime: datePart && timePart ? `${datePart} ${timePart} Asia/Shanghai` : receivedTime,
     receivedTime,
     latencyMs,
-    bid1,
-    ask1,
+    bid1: bid1 && bid1 > 0 ? bid1 : null,
+    ask1: ask1 && ask1 > 0 ? ask1 : null,
   };
 }
 
@@ -142,7 +144,7 @@ export function parseEastmoneyQuote(
     changePct: scalePrice(data.f170),
     volumeLots: typeof data.f47 === 'number' ? data.f47 : null,
     turnoverCny: typeof data.f48 === 'number' ? data.f48 : null,
-    eventTime: receivedTime,
+    eventTime: typeof data.f86 === 'number' && data.f86 > 0 && data.f86 < 1e11 ? new Date(data.f86 * 1000).toISOString() : '',
     receivedTime,
     latencyMs,
   };
@@ -173,13 +175,13 @@ export function parseTencentDailyKline(
   const usedQfq = preferredAdjustment === 'QFQ' && Boolean(stockNode[qfqKey]);
   const bars: DailyBar[] = [];
   for (const row of rawBars) {
-    if (!Array.isArray(row) || row.length < 6) continue;
+    if (!Array.isArray(row) || row.length < 6 || row.slice(1, 6).some(v => v == null || v === '')) continue;
     const date = String(row[0]);
     const open = Number(row[1]);
     const close = Number(row[2]);
     const high = Number(row[3]);
     const low = Number(row[4]);
-    const volumeLots = Number(row[5]);
+    const volumeLots = Number(row[5]) / (/^sh68[89]/i.test(prefixedSymbol) ? 100 : 1);
     if ([open, close, high, low, volumeLots].some((n) => !Number.isFinite(n))) {
       continue;
     }

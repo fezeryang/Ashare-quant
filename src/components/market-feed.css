@@ -1,0 +1,20 @@
+.mf-status { position:relative; margin-right:5px; font:12px/1.5 var(--font-sans); color:var(--muted); font-variant-numeric:tabular-nums }
+.mf-status > button { display:flex; align-items:center; gap:6px; height:31px; padding:0 7px; border-radius:4px }
+.mf-status > button:is(:hover,[aria-expanded=true]) { background:var(--hover); color:var(--ink) }
+.mf-status i { width:7px; height:7px; border-radius:50%; background:currentColor }
+.mf-status[data-state=LIVE][data-warning=false] i { background:var(--negative) }
+.mf-status[data-warning=true] > button,.mf-status [role=alert],.mf-quote[data-warning=true] { color:var(--warning) }
+.mf-status time { font:13px var(--font-mono) }
+.mf-status section { position:absolute; right:0; top:calc(100% + 7px); width:332px; padding:15px 17px; border:1px solid var(--line); border-radius:5px; background:var(--panel); box-shadow:0 10px 28px #0003; white-space:normal; overflow-wrap:anywhere; z-index:2 }
+.mf-status section { max-height:calc(100vh - 84px); overflow-y:auto }
+.mf-status header { display:flex; justify-content:space-between; align-items:center }
+.mf-status b { font-size:14px; color:var(--ink) }
+.mf-status dl { display:grid; grid-template-columns:auto 1fr; gap:7px; border-block:1px solid var(--line); padding:12px 0; margin:12px 0 }
+.mf-status dd { color:var(--ink); text-align:right }
+.mf-status p { line-height:1.7; margin-top:6px }
+.mf-quote { display:inline-flex; align-items:center; gap:6px; color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums }
+.mf-quote b { color:var(--ink); font-size:14px; font-weight:600 }
+@media (min-width:1101px) and (max-width:1220px) {
+  .v4-top:has(.mf-status) { gap:11px }
+  .v4-top:has(.mf-status) .v4-search { flex-basis:208px }
+}

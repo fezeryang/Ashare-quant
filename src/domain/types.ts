@@ -21,7 +21,7 @@ export type AShareExchange = 'SH' | 'SZ' | 'BJ';
 
 export type AShareBoard = 'SH_MAIN' | 'SZ_MAIN' | 'CHINEXT' | 'STAR' | 'BSE';
 
-export type StStatus = 'NORMAL' | 'ST' | 'STAR_ST';
+export type StStatus = 'NORMAL' | 'ST' | 'STAR_ST' | 'REVIEW';
 
 export type ListingStatus = 'LISTED' | 'SUSPENDED' | 'DELISTED';
 
@@ -58,6 +58,8 @@ export interface MarketSnapshot {
   latencyMs: number;
   bid1?: number | null;
   ask1?: number | null;
+  bidShares?: number;
+  askShares?: number;
   notes?: string;
 }
 
@@ -126,6 +128,8 @@ export interface OrderIntent {
   totalPortfolioEquityCny: number;
   existingPositionValueCny: number;
   maxSinglePositionWeight: number; // e.g., 0.25
+  minCashBufferPct?: number;
+  slippageBps?: number;
   quoteReceivedAtIso: string;
   nowIso: string;
   maxQuoteAgeSeconds: number;
@@ -140,6 +144,9 @@ export interface RiskCheckDecision {
   upperLimitPrice: number;
   lowerLimitPrice: number;
   estimatedOrderValueCny: number;
+  estimatedFeesCny: number | null;
+  estimatedSlippageCny: number | null;
+  projectedCashCny: number | null;
   projectedWeight: number;
 }
 
@@ -253,11 +260,14 @@ export interface IndustryBreadthItem {
 
 export interface MarketPanoramaBundle {
   fetchedAt: string;
+  dataStatus?:'INTRADAY'|'EOD'|'INCOMPLETE'|'UNAVAILABLE';
+  asOf?:string;
+  error?:string;
   indices: MajorIndexQuote[];
   breadth: CachedMarketBreadthSummary & {
-    totalCachedTurnoverCny: number;
-    boardLimitUpCount: number;
-    boardLimitDownCount: number;
+    totalCachedTurnoverCny: number|null;
+    boardLimitUpCount: number|null;
+    boardLimitDownCount: number|null;
   };
   industryBreakdown: IndustryBreadthItem[];
 }
@@ -305,7 +315,18 @@ export interface TerminalResearchContext {
   barCount?: number;
 }
 
+export type TerminalStep = {
+  id: 'quote'|'bars'|'basic'|'news'|'calendar';
+  state: 'running'|'ready'|'empty'|'cached'|'failed';
+  elapsedMs: number;
+  detail: string;
+};
+
 export interface MarketTerminalBundle {
+  intraday?:MarketSnapshot|null;
+  disclosureEvidence?:Array<{announcementId:string;eventType:StructuredEventType;page:number;excerpt:string;availableTime:string;hash:string}>;
+  trace?: TerminalStep[];
+  calendar?: { lastClose?:string; verified:boolean; missing:string[]; unknown:string[] };
   symbol: string;
   timeframe: Timeframe;
   adjustment: AdjustmentType;
@@ -362,6 +383,7 @@ export interface PositionView {
   unrealizedPnlCny: number | null;
   unrealizedPnlPct: number | null;
   priceSource: string;
+  marketPriceAsOf?:string|null;
   weightPct: number | null;
 }
 
@@ -413,6 +435,7 @@ export interface DocumentChunk {
 }
 
 export type StructuredEventType =
+  | 'RELATED_TRANSACTION'
   | 'EARNINGS'
   | 'DIVIDEND'
   | 'BUYBACK'
@@ -579,7 +602,20 @@ export interface CounterThesisReport {
   verificationScoreNote: string;
 }
 
+export type ChartInput = Pick<MarketTerminalBundle,'symbol'|'timeframe'|'adjustment'|'syncedAt'|'bars'>;
+export interface ResearchEvidence {
+  asOf:string;
+  promptVersion:string;
+  chart?:ChartInput & {seriesHash:string; receivedAt:string[]; from:string; to:string; changePct:number; drawdownPct:number};
+  document?:AnnouncementDocument;
+  chunks:DocumentChunk[];
+  context:Record<string,unknown>;
+  hash:string;
+}
 export interface ResearchRun {
+  evidenceUse?:EvidenceUse[];
+  portfolioId?:string|null;
+  evidence?:ResearchEvidence;
   runId: string;
   skillId: HarnessSkillId;
   skillVersion?: string | null;
@@ -750,6 +786,12 @@ export interface FactorNavPoint {
   strategyGrossNav: number;
   benchmarkNav: number;
   turnoverPct: number;
+  signalDate?: string;
+  executionDate?: string;
+  selected?: string[];
+  held?: string[];
+  blocked?: string[];
+  cashPct?: number;
 }
 
 export interface FactorQuantileStat {
@@ -891,6 +933,7 @@ export interface RebalanceComparisonBaseline {
 export type TradePlanRiskStatus = 'RISK_APPROVED' | 'RISK_REJECTED';
 
 export interface TradePlanRecord {
+  external?: {status:'NOT_PROVIDED'|'MATCH'|'MISMATCH'; differences:string[]; recordedAt?:string; id?:number};
   planId: string;
   portfolioId: string;
   asOfDate: string;
@@ -1228,7 +1271,13 @@ export interface MidShortPlaybook {
   consensusGapNotice: string;
 }
 
+// Frozen public quote at the research cutoff. Never use it as a completed daily bar.
+export type ResearchIntradayQuote = Pick<MarketSnapshot,
+  'symbol'|'source'|'origin'|'eventTime'|'lastPrice'|'prevClose'|'changePct'|'turnoverCny'|'volumeLots'
+> & {receivedAt:string};
+
 export interface MidShortFactorDecomposition {
+  intraday?: ResearchIntradayQuote | null;
   symbol: string;
   secName: string;
   board: AShareBoard;
@@ -1266,6 +1315,8 @@ export interface IntelligenceQaVerdict {
 }
 
 export interface IntelligenceQaMessage {
+  portfolioId?:string|null;
+  disclosure?:AnnouncementDocument;
   messageId: string;
   symbol: string;
   mode: IntelligenceQaMode;
@@ -1856,6 +1907,7 @@ export interface MarketSectorAiSectionCard {
 }
 
 export interface MarketSectorAiAnalysisRecord {
+  research?: import('../core/strategyResearch').StrategyResearch;
   analysisId: string;
   tradeDate: string;
   focusSector: string | null;
@@ -2034,7 +2086,24 @@ export interface StockDimensionScore {
   detail: string;
 }
 
+export interface EvidenceUse {
+  condition?:string;
+  id:string;
+  decision:'采纳'|'背景'|'排除'|'未说明';
+  scenario:'BULL'|'BASE'|'BEAR'|'NONE';
+  reason:string;
+  verify:string;
+}
+export interface StockPublicBrief {
+  symbol:string;
+  asOf:string;
+  items:Array<{excerpt?:string;hash:string;title:string;group:string;basis:string;source:string;published:string;available:string;check:string;url:string;tier:string}>;
+  opinion:null|{source:string;at:string;positive:number;negative:number;unknown:number};
+  gaps:string[];
+}
 export interface StockFullDiagnosisSnapshot {
+  intraday?: ResearchIntradayQuote | null;
+  publicBrief?:StockPublicBrief;
   symbol: string;
   secName: string;
   board: AShareBoard;
@@ -2068,6 +2137,15 @@ export interface StockDeepSeekScenarioCard {
 }
 
 export interface StockDeepSeekForecastRecord {
+  intraday?: ResearchIntradayQuote | null;
+  observations?:Array<{n:number;date:string|null;close:number|null;status:'待观察'|'日历缺失'|'行情缺失'|'已收盘'}>;
+  ruleRanges?:Pick<StockPredictiveScenario,'id'|'targetPriceLow'|'targetPriceHigh'>[];
+  evidenceUse?:EvidenceUse[];
+  basePrice?:number|null;
+  requestHash?:string;
+  requestedModel?:string;
+  promptVersion?:string;
+  publicBrief?:StockPublicBrief;
   forecastId: string;
   symbol: string;
   secName: string;

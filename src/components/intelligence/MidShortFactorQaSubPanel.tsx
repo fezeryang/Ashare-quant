@@ -27,6 +27,7 @@ interface FactorSyncReportItem {
 }
 
 export interface MidShortFactorQaSubPanelProps {
+  portfolioId?:string;
   symbol: string;
   deepseekConfigured: boolean;
   deepseekModel: string;
@@ -104,7 +105,7 @@ function formatShanghaiTime(iso: string | null | undefined): string {
 }
 
 export const MidShortFactorQaSubPanel: React.FC<MidShortFactorQaSubPanelProps> = ({
-  symbol,
+  symbol,portfolioId,
   deepseekConfigured,
   deepseekModel,
   availableModels,
@@ -128,6 +129,7 @@ export const MidShortFactorQaSubPanel: React.FC<MidShortFactorQaSubPanelProps> =
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
 
+  const scopeQuery=portfolioId?'portfolioId='+encodeURIComponent(portfolioId):'';
   const loadFactorAndQa = useCallback(async (targetSymbol: string) => {
     setLoadingAnalysis(true);
     setLoadingQaList(true);
@@ -135,8 +137,8 @@ export const MidShortFactorQaSubPanel: React.FC<MidShortFactorQaSubPanelProps> =
     setSyncReport(null);
     try {
       const [facRes, qaRes] = await Promise.all([
-        fetch(`/api/intelligence/factor-analysis?symbol=${encodeURIComponent(targetSymbol)}`),
-        fetch(`/api/intelligence/qa?symbol=${encodeURIComponent(targetSymbol)}`),
+        fetch(`/api/intelligence/factor-analysis?symbol=${encodeURIComponent(targetSymbol)}&${scopeQuery}`),
+        fetch(`/api/intelligence/qa?symbol=${encodeURIComponent(targetSymbol)}&${scopeQuery}`),
       ]);
       const facData = await facRes.json();
       const qaData = await qaRes.json();
@@ -150,7 +152,7 @@ export const MidShortFactorQaSubPanel: React.FC<MidShortFactorQaSubPanelProps> =
       setLoadingAnalysis(false);
       setLoadingQaList(false);
     }
-  }, []);
+  }, [scopeQuery]);
 
   useEffect(() => {
     void loadFactorAndQa(symbol);
@@ -198,7 +200,7 @@ export const MidShortFactorQaSubPanel: React.FC<MidShortFactorQaSubPanelProps> =
           question: q,
           mode: activeMode,
           requestedModel: selectedModel === 'default' ? null : selectedModel,
-          announcementId: selectedAnnouncementId || null,
+          portfolioId,announcementId: selectedAnnouncementId || null,
         }),
       });
       const data = await res.json();
@@ -225,7 +227,7 @@ export const MidShortFactorQaSubPanel: React.FC<MidShortFactorQaSubPanelProps> =
   const handleClearHistory = async () => {
     setErrorMsg(null);
     try {
-      const res = await fetch(`/api/intelligence/qa?symbol=${encodeURIComponent(symbol)}`, {
+      const res = await fetch(`/api/intelligence/qa?symbol=${encodeURIComponent(symbol)}&${scopeQuery}`, {
         method: 'DELETE',
       });
       const data = await res.json();
@@ -241,7 +243,7 @@ export const MidShortFactorQaSubPanel: React.FC<MidShortFactorQaSubPanelProps> =
     setPromotingId(messageId);
     setErrorMsg(null);
     try {
-      const res = await fetch(`/api/intelligence/qa/${encodeURIComponent(messageId)}/promote-thesis`, {
+      const res = await fetch(`/api/intelligence/qa/${encodeURIComponent(messageId)}/promote-thesis?${scopeQuery}`, {
         method: 'POST',
       });
       const data = await res.json();
@@ -374,7 +376,7 @@ export const MidShortFactorQaSubPanel: React.FC<MidShortFactorQaSubPanelProps> =
         {/* Data Freshness Audit Strip */}
         {analysis && (
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-slate-100 px-5 py-2.5 font-mono text-[11px] text-slate-500 tabular-nums dark:border-slate-800 dark:text-slate-400">
-            <span>最新价：{analysis.currentPriceCny !== null ? `¥${analysis.currentPriceCny.toFixed(2)}` : 'UNAVAILABLE'}</span>
+            <span>因子基准收盘　{analysis.currentPriceCny !== null ? `¥${analysis.currentPriceCny.toFixed(2)}` : 'UNAVAILABLE'}</span>
             <span>·</span>
             <span>
               PIT 财报：{analysis.dataFreshness.latestFinancialReport ?? '未同步'}（共 {analysis.dataFreshness.financialPeriodCount} 期）

@@ -27,14 +27,70 @@ import type {
   TargetWeightEntry,
   TradePlanRecord,
 } from '../domain/types';
+import {quoteStamp,useMarketFeed} from './MarketFeedStatus';
 import { StockSearchBar } from './StockSearchBar';
 
 type PortfolioSubTab = 'ledger' | 'drift' | 'rebalance' | 'attribution';
 
+function StatementForm({snapshot, onSaved}: {snapshot:GovernanceSnapshotPayload; onSaved:(s:GovernanceSnapshotPayload)=>void}) {
+  const [cash, setCash] = useState('');
+  const [positions, setPositions] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const check = snapshot.external;
+  const day = snapshot.computed.asOfDate;
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      if (!cash.trim()) throw new Error('请输入对账单中的现金');
+      const rows = positions.split(/\r?\n/).filter(line => line.trim()).map((line, i) => {
+        const fields = line.trim().split(/[,，\s]+/);
+        if (fields.length !== 3 || !fields.slice(1).every(v=>/^\d+$/.test(v))) throw new Error('第 '+(i+1)+' 行应为证券代码、持股数、可卖数');
+        return {symbol: fields[0], totalShares:Number(fields[1]), sellableShares:Number(fields[2])};
+      });
+      const response = await fetch('/api/m4/portfolio/'+encodeURIComponent(snapshot.portfolio.id)+'/statement', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({day, cashCny:Number(cash), positions:rows}),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || '对账失败');
+      onSaved(data);
+    } catch (err) { setError(err instanceof Error ? err.message : '对账失败'); }
+    finally { setBusy(false); }
+  };
+  return <details className="border-y border-slate-200 py-3 text-xs dark:border-slate-700">
+    <summary className="cursor-pointer font-medium">
+      外部对账 · {day} · {check?.status === 'MATCH' ? '现金与持仓一致' : check?.status === 'MISMATCH' ?
+        check.differences.length+' 项差异' : '未提供对账单'}
+      {check?.recordedAt && <span className="ml-3 text-slate-500">手工快照 #{check.id} · {new Date(check.recordedAt).toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai'})}</span>}
+    </summary>
+    <form onSubmit={submit} className="mt-3 flex flex-wrap items-end gap-3">
+      <label>对账单现金（元）<input className="mt-1 block rounded border bg-transparent px-2 py-2"
+        required type="number" min="0" step="0.01" value={cash} onChange={e=>setCash(e.target.value)}/></label>
+      <label className="min-w-64 flex-1">持仓清单（证券代码、持股数、可卖数）
+        <textarea className="mt-1 block w-full rounded border bg-transparent px-2 py-1 font-mono" rows={2}
+          placeholder="每行一只证券 · 空仓留空" value={positions} onChange={e=>setPositions(e.target.value)}/>
+      </label>
+      <button className="inline-flex items-center gap-2 rounded bg-teal-700 px-3 py-2 font-medium text-white disabled:opacity-50" disabled={busy}>
+        <Scale size={15}/>{busy?'核对中':'保存快照并核对'}
+      </button>
+    </form>
+    {error && <p role="alert" className="mt-2 text-rose-600">{error}</p>}
+    {check?.status === 'MISMATCH' && <div role="alert" className="mt-2 max-h-36 overflow-auto text-rose-600 dark:text-rose-300">
+      <strong>差额（本地账簿减对账单）</strong>
+      {check.differences.map(d=><p className="mt-1 tabular-nums" key={d}>{d}</p>)}
+    </div>}
+  </details>;
+}
+
 interface GovernanceSnapshotPayload {
+  quoteSyncReport?: Array<{symbol:string;ok:boolean;source:string;eventTime:string|null}>;
   portfolio: PortfolioRecord;
   policy: PortfolioPolicy;
   computed: ComputedPortfolioState;
+  external?: TradePlanRecord['external'];
   drift: {
     reconciliationPassed: boolean;
     reconciliationDiffCny: number | null;
@@ -48,13 +104,19 @@ interface GovernanceSnapshotPayload {
   tradePlans: TradePlanRecord[];
 }
 
-export const PortfolioLedgerPanel: React.FC = () => {
+export const PortfolioLedgerPanel = ({portfolioId='p-readonly-main', onPortfolio}:{portfolioId?:string;onPortfolio?:(id:string)=>void}) => {
   const [portfolios, setPortfolios] = useState<PortfolioRecord[]>([]);
-  const [activePortfolioId, setActivePortfolioId] = useState('p-readonly-main');
+  const [activePortfolioId, setActivePortfolioId] = useState(portfolioId);
   const [activeSubTab, setActiveSubTab] = useState<PortfolioSubTab>('ledger');
 
   const [activePortfolio, setActivePortfolio] = useState<PortfolioRecord | null>(null);
   const [entries, setEntries] = useState<LedgerEntry[]>([]);
+  const [reversals, setReversals] = useState<Array<{
+    id: number; tradeDate: string; entryType: string; symbol: string | null;
+    cashDeltaCny: number; reason: string; reversedAt: string;
+  }>>([]);
+  const [reversing, setReversing] = useState<number | null>(null);
+  const [reason, setReason] = useState('');
   const [computed, setComputed] = useState<ComputedPortfolioState | null>(null);
   const [monitor, setMonitor] = useState<GovernanceSnapshotPayload | null>(null);
 
@@ -75,7 +137,7 @@ export const PortfolioLedgerPanel: React.FC = () => {
   );
   const [symbol, setSymbol] = useState('600519.SH');
   const [quantity, setQuantity] = useState(100);
-  const [priceCny, setPriceCny] = useState(1532.88);
+  const [priceCny, setPriceCny] = useState('');
   const [amountCny, setAmountCny] = useState(500000);
   const [note, setNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -143,12 +205,15 @@ export const PortfolioLedgerPanel: React.FC = () => {
       const stateData = await stateRes.json();
       if (!stateRes.ok) throw new Error(stateData.error || `HTTP ${stateRes.status}`);
       setEntries(stateData.entries as LedgerEntry[]);
+      setReversals(stateData.reversals ?? []);
+      setReversing(null);
 
       const monitorData = await monitorRes.json();
       if (!monitorRes.ok) throw new Error(monitorData.error || `HTTP ${monitorRes.status}`);
       applyMonitorState(monitorData as GovernanceSnapshotPayload);
       if (syncQuotes) {
-        setNotice('已从实测行情源刷新全部持仓及目标标的报价并重算漂移。');
+        const missing = (monitorData as GovernanceSnapshotPayload).quoteSyncReport?.filter(row=>!row.ok);
+        setNotice(missing?.length?'已重算组合。缺少有效报价的标的有 '+missing.map(row=>row.symbol).join('、'):'已核对持仓与目标报价。');
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : '加载组合账簿状态失败');
@@ -180,11 +245,49 @@ export const PortfolioLedgerPanel: React.FC = () => {
 
   useEffect(() => {
     void loadPortfolios();
-    void loadAllForPortfolio('p-readonly-main');
+    void loadAllForPortfolio(portfolioId);
   }, []);
+
+  const {status:feed,offline}=useMarketFeed();
+  const [refreshError,setRefreshError]=useState(false);
+  const lastBatch=React.useRef('');
+  const paused=loading||syncingQuotes||submitting||savingPolicy||generatingPlan||reversing!==null;
+  useEffect(()=>{
+    if(!feed||paused||!monitor||monitor.portfolio.id!==activePortfolioId||document.hidden)return;
+    const batch=[activePortfolioId,feed.session.day,feed.state,feed.seq,feed.receivedAt,feed.valid,feed.closeDay].join('|');
+    if(lastBatch.current===batch&&!refreshError)return;
+    const controller=new AbortController();
+    // Read-only recalculation. Keep unsaved policy edits, ledger forms and selected trade plans intact.
+    const refresh=async()=>{
+      try {
+        const res=await fetch('/api/m4/portfolio/'+encodeURIComponent(activePortfolioId)+'/monitor?readOnly=1',{
+          cache:'no-store',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(4000)]),
+        });
+        if(!res.ok)throw Error();
+        const next:GovernanceSnapshotPayload=await res.json();
+        if(next.portfolio.id!==activePortfolioId||!next.computed||!next.drift)throw Error();
+        if(controller.signal.aborted)return;
+        lastBatch.current=batch;
+        setRefreshError(false);
+        setComputed(next.computed);
+        setMonitor(next);
+      }catch{if(!controller.signal.aborted)setRefreshError(true)}
+    };
+    void refresh();
+    return ()=>controller.abort();
+  },[activePortfolioId,feed,monitor?.portfolio.id,paused,refreshError]);
+  const staleMarks=offline||refreshError;
+  const marks=new Map(monitor?.quoteSyncReport?.map(mark=>[mark.symbol,mark]));
+  const priceTime=(id:string,eventTime?:string|null)=>{
+    const mark=marks.get(id);
+    return eventTime||mark?.ok?<small title={mark?.source} className="block text-xs text-slate-500 dark:text-slate-400">
+      {quoteStamp(eventTime??mark?.eventTime)}
+    </small>:null;
+  };
 
   const handleSelectPortfolio = (pid: string) => {
     setActivePortfolioId(pid);
+    onPortfolio?.(pid);
     setNotice(null);
     void loadAllForPortfolio(pid);
     if (activeSubTab === 'attribution') {
@@ -200,7 +303,7 @@ export const PortfolioLedgerPanel: React.FC = () => {
     try {
       const payload =
         entryType === 'BUY' || entryType === 'SELL'
-          ? { entryType, symbol, tradeDate, quantity, priceCny, note }
+          ? { entryType, symbol, tradeDate, quantity, priceCny:Number(priceCny), note }
           : {
               entryType,
               symbol: entryType === 'DIVIDEND' ? symbol : undefined,
@@ -233,24 +336,28 @@ export const PortfolioLedgerPanel: React.FC = () => {
     }
   };
 
-  const handleDeleteEntry = async (entryId: number) => {
+  const handleReverseEntry = async (entryId: number) => {
     setError(null);
     setNotice(null);
     try {
       const res = await fetch(
         `/api/portfolio/${encodeURIComponent(activePortfolioId)}/entries/${entryId}`,
-        { method: 'DELETE' },
+        { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason }) },
       );
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
       setEntries(data.entries as LedgerEntry[]);
+      setReversals(data.reversals ?? []);
+      setReversing(null);
+      setReason('');
+      setNotice('流水已冲销，原始记录已保留');
       setComputed(data.computed as ComputedPortfolioState);
       const mRes = await fetch(`/api/m4/portfolio/${encodeURIComponent(activePortfolioId)}/monitor`);
       if (mRes.ok) {
         applyMonitorState((await mRes.json()) as GovernanceSnapshotPayload);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : '删除流水失败');
+      setError(err instanceof Error ? err.message : '冲销流水失败');
     }
   };
 
@@ -378,7 +485,7 @@ export const PortfolioLedgerPanel: React.FC = () => {
       <div className="flex flex-col gap-4 border-b border-slate-200 pb-5 dark:border-slate-800 lg:flex-row lg:items-end lg:justify-between">
         <div>
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            组合持续管理 · 零差异复式对账 · 目标权重漂移与独立事前风控门（实盘锁定）
+            持仓与资金流水 · 实盘委托已锁定
           </p>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
             投资组合管理、漂移监控与再平衡方案台
@@ -409,7 +516,7 @@ export const PortfolioLedgerPanel: React.FC = () => {
             className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${syncingQuotes ? 'animate-spin' : ''}`} aria-hidden="true" />
-            <span>{syncingQuotes ? '同步报价中...' : '同步最新探测价'}</span>
+            <span>{syncingQuotes ? '同步报价中...' : '核对组合报价'}</span>
           </button>
           <button
             type="button"
@@ -510,6 +617,7 @@ export const PortfolioLedgerPanel: React.FC = () => {
         </div>
       )}
 
+      {staleMarks&&<p role="alert" style={{color:'var(--warning)'}}>STALE · 暂时无法核对组合，以下市值、净值和漂移数据仅供回看。</p>}
       {/* 4-column Accounting KPI Strip (Always visible across tabs) */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
@@ -518,29 +626,29 @@ export const PortfolioLedgerPanel: React.FC = () => {
           </div>
           <div className="mt-2 font-mono text-xl font-semibold tabular-nums text-slate-900 dark:text-slate-100">
             {loading || !computed
-              ? '...'
+              ? (loading?'…':'—') : !entries.length ? '暂无流水'
               : `¥${computed.cashCny.toLocaleString('zh-CN', { minimumFractionDigits: 2 })}`}
           </div>
           <div className="mt-1.5 font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
-            现金占比 {monitor?.drift.cashPct !== null && monitor?.drift.cashPct !== undefined ? `${monitor.drift.cashPct.toFixed(2)}%` : '-'} · {activePortfolio?.accountType ?? '-'}
+            现金占比 {entries.length>0 && monitor?.drift.cashPct !== null && monitor?.drift.cashPct !== undefined ? `${monitor.drift.cashPct.toFixed(2)}%` : '-'} · {activePortfolio?.accountType ?? '-'}
           </div>
         </div>
 
         <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            持仓最新市值 (CNY)
+            持仓市值 (CNY)
           </div>
           <div className="mt-2 font-mono text-xl font-semibold tabular-nums text-slate-900 dark:text-slate-100">
             {loading || !computed
-              ? '...'
+              ? (loading?'…':'—') : !entries.length ? '暂无流水'
               : computed.totalMarketValueCny !== null
                 ? `¥${computed.totalMarketValueCny.toLocaleString('zh-CN', { minimumFractionDigits: 2 })}`
                 : 'UNAVAILABLE'}
           </div>
           <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
             {computed?.totalMarketValueCny === null
-              ? '存在缺价持仓，点击右上角「同步最新探测价」'
-              : '基于真实行情快照公允市值'}
+              ? '有持仓缺价，暂不汇总市值'
+              : staleMarks?'STALE · 上次估值':feed?.session.active?'按后台有效报价估值':'按最近有效收盘估值'}
           </div>
         </div>
 
@@ -550,21 +658,22 @@ export const PortfolioLedgerPanel: React.FC = () => {
           </div>
           <div className="mt-2 font-mono text-xl font-semibold tabular-nums text-slate-900 dark:text-slate-100">
             {loading || !computed
-              ? '...'
+              ? (loading?'…':'—') : !entries.length ? '暂无流水'
               : computed.totalEquityCny !== null
                 ? `¥${computed.totalEquityCny.toLocaleString('zh-CN', { minimumFractionDigits: 2 })}`
                 : 'UNAVAILABLE'}
           </div>
           <div
             className={`mt-1.5 font-mono text-xs tabular-nums ${
-              monitor?.drift.reconciliationPassed
+              monitor?.external?.status === 'MISMATCH' ? 'text-rose-700 dark:text-rose-300'
+                : monitor?.drift.reconciliationPassed && monitor.external?.status === 'MATCH'
                 ? 'text-emerald-700 dark:text-emerald-400'
                 : 'text-amber-700 dark:text-amber-400'
             }`}
           >
-            {monitor?.drift.reconciliationPassed
-              ? `复式零差异核对通过 (Diff ¥${(monitor.drift.reconciliationDiffCny ?? 0).toFixed(2)})`
-              : '待补全持仓实测报价以完成对账'}
+            {!entries.length ? '尚未录入资金或交易' : monitor?.drift.reconciliationPassed
+              ? `账内差额 ¥${(monitor.drift.reconciliationDiffCny ?? 0).toFixed(2)} · ${monitor.external?.status === 'MATCH' ? '已核对' : monitor.external?.status === 'MISMATCH' ? '外部差异待核' : '未核对外部记录'}`
+              : '缺有效报价，账内差额待核'}
           </div>
         </div>
 
@@ -573,17 +682,19 @@ export const PortfolioLedgerPanel: React.FC = () => {
             最大偏离 / 风险状态
           </div>
           <div className="mt-2 font-mono text-xl font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-            {monitor?.drift.maxAbsDriftPct !== null && monitor?.drift.maxAbsDriftPct !== undefined
+            {loading || !computed ? '—' : !computed.positions.length ? '暂无持仓' : monitor?.drift.maxAbsDriftPct !== null && monitor?.drift.maxAbsDriftPct !== undefined
               ? `±${monitor.drift.maxAbsDriftPct.toFixed(2)}%`
               : 'UNAVAILABLE'}
           </div>
           <div className="mt-1.5 font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
-            单票最大 {monitor?.drift.maxSingleWeightPct !== null && monitor?.drift.maxSingleWeightPct !== undefined ? `${monitor.drift.maxSingleWeightPct.toFixed(2)}%` : '-'} · 未确认预警 {unackedAlertCount}
+            单票最大 {computed?.positions.length && computed.positions.length>0 && monitor?.drift.maxSingleWeightPct !== null && monitor?.drift.maxSingleWeightPct !== undefined ? `${monitor.drift.maxSingleWeightPct.toFixed(2)}%` : '-'} · 未确认预警 {unackedAlertCount}
           </div>
         </div>
       </div>
 
-      {/* TAB 1: Ledger & Double-Entry Reconciliation */}
+      {activeSubTab === 'ledger' && monitor && monitor.portfolio.id === activePortfolioId && (
+        <StatementForm key={activePortfolioId} snapshot={monitor} onSaved={applyMonitorState} />
+      )}
       {activeSubTab === 'ledger' && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           <section className="rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900 lg:col-span-4">
@@ -637,7 +748,7 @@ export const PortfolioLedgerPanel: React.FC = () => {
                     allowWatchlistToggle={false}
                     ariaLabel="选择交易流水证券标的"
                     placeholder="搜代码 / 名称 / 拼音..."
-                    onSelectSymbol={(sym) => setSymbol(sym)}
+                    onSelectSymbol={(sym) => { setSymbol(sym); setPriceCny(''); }}
                   />
                 </div>
               )}
@@ -667,7 +778,8 @@ export const PortfolioLedgerPanel: React.FC = () => {
                       type="number"
                       step="0.01"
                       value={priceCny}
-                      onChange={(e) => setPriceCny(Number(e.target.value))}
+                      required min="0.01" placeholder="按成交记录填写"
+                      onChange={(e) => setPriceCny(e.target.value)}
                       className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-sm tabular-nums text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                     />
                   </div>
@@ -731,7 +843,7 @@ export const PortfolioLedgerPanel: React.FC = () => {
                       <th className="px-4 py-2.5 font-medium text-right">总持仓</th>
                       <th className="px-4 py-2.5 font-medium text-right">T+1 可卖</th>
                       <th className="px-4 py-2.5 font-medium text-right">成本均价</th>
-                      <th className="px-4 py-2.5 font-medium text-right">最新探测价</th>
+                      <th className="px-4 py-2.5 font-medium text-right">估值价 · 上海时间</th>
                       <th className="px-4 py-2.5 font-medium text-right">持仓市值</th>
                       <th className="px-4 py-2.5 font-medium text-right">浮动盈亏</th>
                     </tr>
@@ -759,6 +871,7 @@ export const PortfolioLedgerPanel: React.FC = () => {
                         </td>
                         <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-900 dark:text-slate-100">
                           {pos.marketPriceCny !== null ? pos.marketPriceCny.toFixed(2) : 'UNAVAILABLE'}
+                          {priceTime(pos.symbol,pos.marketPriceAsOf)}
                         </td>
                         <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-900 dark:text-slate-100">
                           {pos.marketValueCny !== null
@@ -795,7 +908,7 @@ export const PortfolioLedgerPanel: React.FC = () => {
             <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
               <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  账簿不可篡改流水台账（按交易日排序）
+                  有效流水
                 </h2>
                 <span className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                   {entries.length} 笔记录
@@ -857,11 +970,12 @@ export const PortfolioLedgerPanel: React.FC = () => {
                           <td className="px-4 py-2.5 text-right">
                             <button
                               type="button"
-                              onClick={() => void handleDeleteEntry(entry.id)}
-                              aria-label={`撤销流水 #${entry.id}`}
+                              onClick={() => { setReversing(entry.id); setReason(''); }}
+                              title="冲销并保留原流水"
+                              aria-label={`冲销流水 #${entry.id}`}
                               className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40 dark:hover:text-rose-400"
                             >
-                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span className="text-xs">冲销</span>
                             </button>
                           </td>
                         </tr>
@@ -876,6 +990,30 @@ export const PortfolioLedgerPanel: React.FC = () => {
                   </tbody>
                 </table>
               </div>
+              {reversing !== null && (
+                <form className="flex flex-wrap items-center gap-2 border-t p-3 text-xs" onSubmit={(event) => {
+                  event.preventDefault();
+                  void handleReverseEntry(reversing);
+                }}>
+                  <label htmlFor="reversal-reason">冲销 #{reversing}</label>
+                  <input id="reversal-reason" className="min-w-40 flex-1 rounded border bg-transparent px-2 py-1.5"
+                    autoFocus required maxLength={300} placeholder="冲销原因" value={reason}
+                    onChange={(e) => setReason(e.target.value)} />
+                  <button type="submit" disabled={!reason.trim()} className="rounded bg-rose-700 px-3 py-1.5 text-white disabled:opacity-50">确认冲销</button>
+                  <button type="button" onClick={() => setReversing(null)}>取消</button>
+                </form>
+              )}
+              {reversals.length > 0 && (
+                <details className="border-t p-3 text-xs">
+                  <summary className="cursor-pointer">冲销历史 · {reversals.length} 笔</summary>
+                  {reversals.map((r) => (
+                    <p key={r.id} className="mt-2 break-all tabular-nums">
+                      #{r.id} · {r.tradeDate} · {r.symbol ?? r.entryType} · 原金额 ¥{r.cashDeltaCny.toFixed(2)}
+                      {' · '}{r.reason} · {new Date(r.reversedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}
+                    </p>
+                  ))}
+                </details>
+              )}
             </section>
           </div>
         </div>
@@ -1074,7 +1212,7 @@ export const PortfolioLedgerPanel: React.FC = () => {
                   <thead className="border-b border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
                     <tr className="whitespace-nowrap">
                       <th className="px-4 py-2.5 font-medium">标的</th>
-                      <th className="px-4 py-2.5 font-medium text-right">现价</th>
+                      <th className="px-4 py-2.5 font-medium text-right">估值价 · 上海时间</th>
                       <th className="px-4 py-2.5 font-medium text-right">实际权重</th>
                       <th className="px-4 py-2.5 font-medium text-right">目标权重</th>
                       <th className="px-4 py-2.5 font-medium text-right">偏离</th>
@@ -1094,6 +1232,7 @@ export const PortfolioLedgerPanel: React.FC = () => {
                         </td>
                         <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-900 dark:text-slate-100">
                           {row.marketPriceCny !== null ? row.marketPriceCny.toFixed(2) : 'UNAVAILABLE'}
+                          {priceTime(row.symbol)}
                         </td>
                         <td className="px-4 py-3 text-right font-mono tabular-nums font-medium text-slate-900 dark:text-slate-100">
                           {row.actualWeightPct !== null ? `${row.actualWeightPct.toFixed(2)}%` : '-'}
@@ -1232,7 +1371,7 @@ export const PortfolioLedgerPanel: React.FC = () => {
                   onChange={(e) => setSyncBeforePlan(e.target.checked)}
                   className="h-4 w-4 rounded border-slate-300"
                 />
-                <span>生成前同步最新实测行情</span>
+                <span>生成前核对组合报价</span>
               </label>
               <button
                 type="button"
@@ -1274,7 +1413,9 @@ export const PortfolioLedgerPanel: React.FC = () => {
                           : 'text-rose-900 dark:text-rose-200'
                       }
                     >
-                      独立事前风控判定：{selectedPlan.riskStatus}
+                      {selectedPlan.riskStatus === 'RISK_APPROVED' ? '组合试算通过 · 仅供研究' : '组合试算未通过'}
+                      <small className="ml-2">{selectedPlan.external?.status === 'MATCH' ? '外部核对一致' :
+                        selectedPlan.external?.status === 'MISMATCH' ? '外部差异待核' : '未核对外部记录'}</small>
                     </span>
                   </div>
                   <div className="font-mono text-xs tabular-nums text-slate-600 dark:text-slate-300">
@@ -1904,4 +2045,3 @@ const PortfolioNavSvg: React.FC<{
     </div>
   );
 };
-

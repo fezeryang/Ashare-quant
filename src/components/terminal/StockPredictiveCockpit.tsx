@@ -1,4 +1,5 @@
 import React from 'react';
+import {PublicBrief} from '../PublicBrief';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -34,6 +35,7 @@ function scoreBarColor(score: number | null): string {
 interface StockPredictiveCockpitProps {
   diagnosis: StockFullDiagnosisSnapshot | null;
   loading: boolean;
+  expectedDate?:string;
   onRefresh: () => void;
   onNavigateToStockForecast?: (symbol: string) => void;
   onNavigateToQuant?: (symbol: string) => void;
@@ -42,6 +44,7 @@ interface StockPredictiveCockpitProps {
 
 export const StockPredictiveCockpit: React.FC<StockPredictiveCockpitProps> = ({
   diagnosis,
+  expectedDate,
   loading,
   onRefresh,
   onNavigateToStockForecast,
@@ -56,10 +59,11 @@ export const StockPredictiveCockpit: React.FC<StockPredictiveCockpitProps> = ({
     );
   }
 
-  if (!diagnosis) {
+  if (!diagnosis || (expectedDate && diagnosis.asOfDate!==expectedDate)) {
     return (
       <div className="rounded-lg border border-slate-200 bg-white p-8 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
-        暂无该标的的全维前瞻快照，请点击「刷新全维诊断」加载真实 K 线与全市场结构。
+        {diagnosis?`STALE · 前复权日线截至 ${diagnosis.asOfDate}，预期 ${expectedDate}，暂停诊断。`:'未取得可核实的个股诊断。'}
+        <button className="ml-2 underline" onClick={onRefresh}>刷新全维诊断</button>
       </div>
     );
   }
@@ -94,13 +98,14 @@ export const StockPredictiveCockpit: React.FC<StockPredictiveCockpitProps> = ({
 
   return (
     <div className="space-y-4">
+      <PublicBrief data={diagnosis.publicBrief}/>
       {/* 1. Executive Summary & Cross-Module Actions */}
       <section className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400">
               <Compass className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" aria-hidden="true" />
-              <span className="whitespace-nowrap">个股五维确定性前瞻诊断</span>
+              <span className="whitespace-nowrap">独立前复权日线诊断 · 不沿用图表选区</span>
               <span className="font-mono whitespace-nowrap">· 截至 {diagnosis.asOfDate}</span>
               <span className="font-mono whitespace-nowrap">· {diagnosis.symbol} {diagnosis.secName}</span>
             </div>
@@ -164,7 +169,9 @@ export const StockPredictiveCockpit: React.FC<StockPredictiveCockpitProps> = ({
           </div>
         </div>
 
-        {/* 5-Dimension Scorecard Row */}
+        <div className="mt-3 text-xs text-slate-500 dark:text-slate-400">
+          有效维度 {diagnosis.dimensions.filter(d=>d.score!=null).length} / {diagnosis.dimensions.length} · 有效分等权平均，至少两项且含技术维度 · 研究规则分，不代表上涨概率
+        </div>
         <div className="mt-4 grid grid-cols-1 gap-2.5 border-t border-slate-100 pt-4 dark:border-slate-800 sm:grid-cols-2 xl:grid-cols-5">
           {diagnosis.dimensions.map((dim) => (
             <div
@@ -275,7 +282,7 @@ export const StockPredictiveCockpit: React.FC<StockPredictiveCockpitProps> = ({
                         </div>
                       ))
                     ) : (
-                      <div className="font-sans text-[11px] text-slate-400">现价处于区间低位，警惕破位寻底</div>
+                      <div className="font-sans text-[11px] text-slate-400">基准收盘处于区间低位，警惕破位寻底</div>
                     )}
                   </div>
                 </div>
@@ -295,7 +302,7 @@ export const StockPredictiveCockpit: React.FC<StockPredictiveCockpitProps> = ({
                         </div>
                       ))
                     ) : (
-                      <div className="font-sans text-[11px] text-slate-400">现价创近期新高，上方无明显历史套牢压制</div>
+                      <div className="font-sans text-[11px] text-slate-400">基准收盘创近期新高，上方无明显历史套牢压制</div>
                     )}
                   </div>
                 </div>
@@ -418,7 +425,7 @@ export const StockPredictiveCockpit: React.FC<StockPredictiveCockpitProps> = ({
             </h3>
           </div>
           <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-            参考现价 {fmtPrice(curP)}
+            基准收盘 {fmtPrice(curP)}
           </span>
         </div>
 
@@ -494,7 +501,7 @@ export const StockPredictiveCockpit: React.FC<StockPredictiveCockpitProps> = ({
               <g transform={`translate(${scaleX(curP)}, 34)`}>
                 <circle r="5.5" fill="#0f172a" stroke="#ffffff" strokeWidth="2" />
                 <text y="-14" textAnchor="middle" className="fill-slate-900 font-mono text-[11px] font-bold dark:fill-slate-100">
-                  现价 ¥{curP.toFixed(2)}
+                  基准收盘 ¥{curP.toFixed(2)}
                 </text>
               </g>
               {/* Bull High label */}
@@ -556,7 +563,7 @@ export const StockPredictiveCockpit: React.FC<StockPredictiveCockpitProps> = ({
           </div>
         ) : (
           <div className="py-5 text-center text-xs text-slate-500 dark:text-slate-400">
-            日 K 线样本不足，暂无法推算确定性 ATR 波动走廊。
+            需要完整 20 日窗口、有效 ATR14 和双侧支撑压力，暂不生成情景区间。
           </div>
         )}
       </section>

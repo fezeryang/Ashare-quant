@@ -3,6 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { parseAShareSymbol } from '../core/ashareRules.ts';
+import {getShanghaiParts} from '../core/calendar.ts';
+import type {LivePacket} from './liveMarket.ts';
+import { usableMark, marketTimestamp, type PriceMark } from '../core/quoteTime.ts';
+import { computePortfolioState } from '../core/ledger.ts';
 import type {
   AdjustmentType,
   AnnouncementDocument,
@@ -82,7 +86,7 @@ const CORE_UNIVERSE_SEEDS: Array<{
   { symbol: '600900.SH', name: '长江电力', industry: '公用事业/水电', inWatchlist: false },
   { symbol: '300059.SZ', name: '东方财富', industry: '证券/金融科技', inWatchlist: false },
   { symbol: '688111.SH', name: '金山办公', industry: '基础软件', inWatchlist: false },
-  { symbol: '830799.BJ', name: '艾融软件', industry: '金融软件/北交所', inWatchlist: true },
+  { symbol: '920799.BJ', name: '艾融软件', industry: '金融软件/北交所', inWatchlist: true },
   { symbol: '000001.SH', name: '上证指数', industry: '市场基准指数', inWatchlist: true },
   { symbol: '399001.SZ', name: '深证成指', industry: '市场基准指数', inWatchlist: false },
   { symbol: '399006.SZ', name: '创业板指', industry: '市场基准指数', inWatchlist: false },
@@ -94,18 +98,68 @@ export function computePercentile(sortedNums: readonly number[], p: number): num
   return sortedNums[idx];
 }
 
+function resolveRiskStatus(
+  name?: string, reported?: WatchlistInstrument['stStatus'], previous?: WatchlistInstrument['stStatus'],
+): WatchlistInstrument['stStatus'] {
+  if (reported === 'ST' || reported === 'STAR_ST' || reported === 'REVIEW') return reported;
+  if (!reported && previous && previous !== 'NORMAL') return previous;
+  return /^S?\*?ST/i.test(name?.trim() ?? '') ? 'REVIEW' : 'NORMAL';
+}
+
 export class InvestmentStore {
+  private marketReader?:()=>ReadonlyMap<string,MarketSnapshot>|undefined;
+  private marketBoard?:()=>LivePacket;
+  attachMarketFeed(reader:()=>ReadonlyMap<string,MarketSnapshot>|undefined,board:()=>LivePacket){
+    this.marketReader=reader;
+    this.marketBoard=board;
+  }
+  getCurrentMarket(){return this.marketReader?.()}
+  getCurrentBoard(){return this.marketBoard?.()}
+  expectedCloseDay(now=new Date()){
+    const {dateStr,hour}=getShanghaiParts(now);
+    const cal=this.getTradingCalendarDay(dateStr);
+    return cal?.isOpen&&hour>=15?dateStr:cal?.pretradeDate??undefined;
+  }
+  latestCloseDay(){
+    const day=this.db.prepare('SELECT max(trade_date) as day FROM board_closes').get()?.day;
+    return typeof day==='string'?day:undefined;
+  }
   private readonly db: DatabaseSync;
 
-  constructor(dbPath: string) {
+  constructor(dbPath: string, private readonly relayOnly = false) {
     if (dbPath !== ':memory:') {
       fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     }
     this.db = new DatabaseSync(dbPath);
-    this.db.exec('PRAGMA journal_mode = WAL;');
+    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
     this.initSchema();
+    // Preserve the original normalized payload and actual DB observation time, including revisions.
+    this.db.exec(`CREATE TABLE IF NOT EXISTS financial_statement_versions (
+      id INTEGER PRIMARY KEY, symbol TEXT NOT NULL, report_date TEXT NOT NULL,
+      recorded_at TEXT NOT NULL, payload_json TEXT NOT NULL, UNIQUE(symbol,report_date,recorded_at,payload_json));
+      CREATE INDEX IF NOT EXISTS financial_versions_asof ON financial_statement_versions(symbol,recorded_at,report_date);
+      INSERT OR IGNORE INTO financial_statement_versions(symbol,report_date,recorded_at,payload_json)
+        SELECT symbol,report_date,updated_at,payload_json FROM financial_statements
+        WHERE NOT EXISTS (SELECT 1 FROM financial_statement_versions v WHERE v.symbol=financial_statements.symbol AND v.report_date=financial_statements.report_date);`);
+    for (const action of ['INSERT','UPDATE']) this.db.exec(`
+      CREATE TRIGGER IF NOT EXISTS version_financial_${action} AFTER ${action} ON financial_statements
+      WHEN (SELECT payload_json FROM financial_statement_versions WHERE symbol=NEW.symbol AND report_date=NEW.report_date ORDER BY id DESC LIMIT 1) IS NOT NEW.payload_json
+      BEGIN INSERT INTO financial_statement_versions(symbol,report_date,recorded_at,payload_json)
+        VALUES(NEW.symbol,NEW.report_date,NEW.updated_at,NEW.payload_json); END;
+`);
+    for(const op of ['UPDATE','DELETE'])this.db.exec(`CREATE TRIGGER IF NOT EXISTS lock_financial_versions_${op} BEFORE ${op} ON financial_statement_versions BEGIN SELECT RAISE(ABORT,'immutable financial version'); END;`);
+    this.db.exec('CREATE TABLE IF NOT EXISTS current_listings(symbol TEXT PRIMARY KEY)');
     this.seedDefaults();
+    // Connection-local read views isolate old vendor history without deleting archived ticks or account facts.
+    if (relayOnly) this.db.exec(`
+      CREATE TEMP VIEW relay_directory AS SELECT * FROM main.instruments WHERE list_date <> ''
+        AND (NOT EXISTS(SELECT 1 FROM main.current_listings) OR symbol IN (SELECT symbol FROM main.current_listings));
+      CREATE TEMP VIEW relay_ticks AS SELECT * FROM main.snapshot_ticks WHERE source LIKE 'Tushare %';
+      CREATE TEMP VIEW relay_bars AS SELECT * FROM main.daily_bars WHERE source LIKE 'Tushare %' AND origin='REAL_AUTHORIZED';
+    `);
   }
+
+  getForecastConnection(): DatabaseSync { return this.db; }
 
   close() {
     this.db.close();
@@ -174,6 +228,9 @@ export class InvestmentStore {
         PRIMARY KEY (symbol, timeframe, adjustment, trade_date)
       );
 
+      CREATE TABLE IF NOT EXISTS board_closes (
+        symbol TEXT PRIMARY KEY, trade_date TEXT NOT NULL, close REAL NOT NULL, pre_close REAL NOT NULL, received_at TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS snapshot_ticks (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         symbol TEXT NOT NULL,
@@ -252,6 +309,25 @@ export class InvestmentStore {
         note TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS external_statements (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, portfolio_id TEXT NOT NULL, trade_date TEXT NOT NULL,
+        cash_cny REAL NOT NULL, positions_json TEXT NOT NULL, recorded_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS external_by_portfolio_day ON external_statements (portfolio_id, trade_date, id DESC);
+      CREATE TABLE IF NOT EXISTS ledger_reversals (
+        entry_id INTEGER PRIMARY KEY REFERENCES ledger_entries(id),
+        portfolio_id TEXT NOT NULL, reason TEXT NOT NULL,
+        actor TEXT NOT NULL, reversed_at TEXT NOT NULL
+      );
+      CREATE TRIGGER IF NOT EXISTS ledger_entry_preserve_delete BEFORE DELETE ON ledger_entries
+        BEGIN SELECT RAISE(ABORT, 'ledger entries are append-only'); END;
+      CREATE TRIGGER IF NOT EXISTS ledger_entry_preserve_update BEFORE UPDATE ON ledger_entries
+        BEGIN SELECT RAISE(ABORT, 'ledger entries are append-only'); END;
+      CREATE TRIGGER IF NOT EXISTS ledger_reversal_preserve_delete BEFORE DELETE ON ledger_reversals
+        BEGIN SELECT RAISE(ABORT, 'ledger reversals are append-only'); END;
+      CREATE TRIGGER IF NOT EXISTS ledger_reversal_preserve_update BEFORE UPDATE ON ledger_reversals
+        BEGIN SELECT RAISE(ABORT, 'ledger reversals are append-only'); END;
 
       CREATE TABLE IF NOT EXISTS announcement_documents (
         announcement_id TEXT PRIMARY KEY,
@@ -579,7 +655,14 @@ export class InvestmentStore {
       { name: 'event_features_json', sql: 'event_features_json TEXT' },
     ]);
 
+    ensureColumns('intelligence_qa_messages', [
+      {name:'portfolio_id',sql:'portfolio_id TEXT'},
+      {name:'disclosure_json',sql:'disclosure_json TEXT'},
+    ]);
     ensureColumns('research_runs', [
+      {name:'portfolio_id',sql:'portfolio_id TEXT'},
+      {name:'evidence_json',sql:'evidence_json TEXT'},
+      {name:'evidence_use_json',sql:'evidence_use_json TEXT'},
       { name: 'skill_version', sql: 'skill_version TEXT' },
       { name: 'requested_model', sql: 'requested_model TEXT' },
       { name: 'max_tool_turns', sql: 'max_tool_turns INTEGER' },
@@ -593,6 +676,10 @@ export class InvestmentStore {
   }
 
   private seedDefaults() {
+    this.db.exec(`UPDATE instruments SET st_status = 'REVIEW'
+      WHERE st_status = 'NORMAL' AND (
+        upper(trim(name)) LIKE 'ST%' OR upper(trim(name)) LIKE '*ST%' OR
+        upper(trim(name)) LIKE 'S*ST%' OR upper(trim(name)) LIKE 'SST%')`);
     const now = new Date().toISOString();
     const insertInst = this.db.prepare(`
       INSERT OR IGNORE INTO instruments
@@ -628,41 +715,29 @@ export class InvestmentStore {
       )
       .run();
 
-    // Purge legacy simulated portfolios/records from existing on-disk databases
-    const simRows = this.db
-      .prepare("SELECT id FROM portfolios WHERE id = 'p-shadow-research' OR account_type = 'SHADOW_SIM'")
-      .all() as Array<{ id: string }>;
-    for (const sim of simRows) {
-      this.db.prepare('DELETE FROM ledger_entries WHERE portfolio_id = ?').run(sim.id);
-      this.db.prepare('DELETE FROM portfolio_policies WHERE portfolio_id = ?').run(sim.id);
-      this.db.prepare('DELETE FROM portfolio_alerts WHERE portfolio_id = ?').run(sim.id);
-      this.db.prepare('DELETE FROM trade_plans WHERE portfolio_id = ?').run(sim.id);
-      this.db.prepare('DELETE FROM shadow_orders WHERE portfolio_id = ?').run(sim.id);
-      this.db.prepare('DELETE FROM portfolios WHERE id = ?').run(sim.id);
-    }
-    this.db.prepare('DELETE FROM chaos_drill_runs').run();
+    // Preserve legacy shadow portfolios and drill history. Never erase ledger facts during startup.
   }
 
   upsertInstrument(
     symbol: string,
     name?: string,
     inWatchlist?: boolean,
-    extra?: { industry?: string; pinyin?: string; listDate?: string },
+    extra?: { industry?: string; pinyin?: string; listDate?: string; stStatus?: WatchlistInstrument['stStatus'] },
   ) {
     const parsed = parseAShareSymbol(symbol);
     const now = new Date().toISOString();
     const existing = this.db
-      .prepare('SELECT name, industry, in_watchlist, pinyin, list_date FROM instruments WHERE symbol = ?')
+      .prepare('SELECT st_status, name, industry, in_watchlist, pinyin, list_date FROM instruments WHERE symbol = ?')
       .get(parsed.symbol) as
-      | { name: string; industry: string; in_watchlist: number; pinyin: string; list_date: string }
+      | { st_status: WatchlistInstrument['stStatus']; name: string; industry: string; in_watchlist: number; pinyin: string; list_date: string }
       | undefined;
-
+    const status = resolveRiskStatus(name ?? existing?.name, extra?.stStatus, existing?.st_status);
     if (!existing) {
       this.db
         .prepare(
           `INSERT INTO instruments
             (symbol, code, exchange, board, name, industry, pinyin, list_date, st_status, listing_status, in_watchlist, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'NORMAL', 'LISTED', ?, ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'LISTED', ?, ?)`,
         )
         .run(
           parsed.symbol,
@@ -673,6 +748,7 @@ export class InvestmentStore {
           extra?.industry || '待分类',
           extra?.pinyin?.toLowerCase() || '',
           extra?.listDate || '',
+          status,
           inWatchlist ? 1 : 0,
           now,
         );
@@ -685,6 +761,7 @@ export class InvestmentStore {
                pinyin = CASE WHEN ? != '' THEN ? ELSE pinyin END,
                list_date = CASE WHEN ? != '' THEN ? ELSE list_date END,
                in_watchlist = COALESCE(?, in_watchlist),
+               st_status = ?,
                updated_at = ?
            WHERE symbol = ?`,
         )
@@ -696,6 +773,7 @@ export class InvestmentStore {
           extra?.listDate || '',
           extra?.listDate || '',
           inWatchlist === undefined ? null : inWatchlist ? 1 : 0,
+          status,
           now,
           parsed.symbol,
         );
@@ -712,19 +790,23 @@ export class InvestmentStore {
       industry?: string;
       pinyin?: string;
       listDate?: string;
+      stStatus?: WatchlistInstrument['stStatus'];
     }>,
+    completeDirectory=false,
   ): number {
     if (items.length === 0) return 0;
     const now = new Date().toISOString();
     const stmt = this.db.prepare(`
       INSERT INTO instruments
         (symbol, code, exchange, board, name, industry, pinyin, list_date, st_status, listing_status, in_watchlist, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'NORMAL', 'LISTED', 0, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'LISTED', 0, ?)
       ON CONFLICT(symbol) DO UPDATE SET
         name = CASE WHEN excluded.name != excluded.symbol THEN excluded.name ELSE instruments.name END,
         industry = CASE WHEN excluded.industry != '' AND excluded.industry != '待分类' THEN excluded.industry ELSE instruments.industry END,
         pinyin = CASE WHEN excluded.pinyin != '' THEN excluded.pinyin ELSE instruments.pinyin END,
         list_date = CASE WHEN excluded.list_date != '' THEN excluded.list_date ELSE instruments.list_date END,
+        st_status = CASE WHEN ? OR instruments.st_status = 'NORMAL' THEN excluded.st_status
+                         ELSE instruments.st_status END,
         updated_at = excluded.updated_at
     `);
     this.db.exec('BEGIN');
@@ -739,8 +821,17 @@ export class InvestmentStore {
           item.industry || '未分类',
           (item.pinyin || '').toLowerCase(),
           item.listDate || '',
+          resolveRiskStatus(item.name, item.stStatus),
           now,
+          item.stStatus ? 1 : 0,
         );
+      }
+      // Membership in today's complete stock_basic list is independent of
+      // archived metadata. A missing row never implies a confirmed delisting.
+      if(completeDirectory){
+        this.db.exec('DELETE FROM current_listings');
+        const add=this.db.prepare('INSERT INTO current_listings VALUES(?)');
+        for(const item of items)add.run(item.symbol);
       }
       this.db.exec('COMMIT');
     } catch (err) {
@@ -767,6 +858,8 @@ export class InvestmentStore {
         is_open = excluded.is_open,
         pretrade_date = excluded.pretrade_date,
         updated_at = excluded.updated_at
+      WHERE trading_calendar.is_open IS NOT excluded.is_open
+         OR trading_calendar.pretrade_date IS NOT excluded.pretrade_date
     `);
     this.db.exec('BEGIN');
     try {
@@ -862,7 +955,13 @@ export class InvestmentStore {
     };
   }
 
-  private mapInstrumentRow(r: Record<string, unknown>): WatchlistInstrument {
+  private mapInstrumentRow(r: Record<string, unknown>,market=this.getCurrentMarket(),expected=this.marketReader?this.expectedCloseDay():undefined): WatchlistInstrument {
+    const live=market?.get(String(r.symbol));
+    if(market||this.marketReader&&(!expected||String(r.latest_updated_at).slice(0,10)!==expected)){
+      r.latest_price=live?.lastPrice??null;
+      r.latest_prev_close=live?.prevClose??null;
+      r.latest_updated_at=live?.eventTime??null;
+    }
     const latestPrice = typeof r.latest_price === 'number' ? r.latest_price : null;
     const prevClose = typeof r.latest_prev_close === 'number' ? r.latest_prev_close : null;
     const changePct =
@@ -887,15 +986,74 @@ export class InvestmentStore {
     };
   }
 
+  // Mapping uses the dated directory, never demo seeds or intraday ticks.
+  radarDirectory() {
+    return this.db.prepare(`SELECT i.symbol, i.name, i.industry, i.list_date AS listed,
+      c.trade_date AS day, c.close, c.pre_close AS previous, c.received_at AS received
+      FROM ${this.relayOnly?'relay_directory':'instruments'} i LEFT JOIN board_closes c ON c.symbol=i.symbol
+      WHERE i.list_date <> '' AND i.industry <> '市场基准指数' AND i.listing_status='LISTED'
+      ORDER BY i.symbol`).all() as unknown as Array<{
+        symbol:string; name:string; industry:string; listed:string; day:string|null;
+        close:number|null; previous:number|null; received:string|null;
+      }>;
+  }
+
+  closingHeader(symbol:string,now=new Date()):MarketSnapshot|undefined{
+    const day=this.expectedCloseDay(now);
+    if(!day)return;
+    const r=this.db.prepare(`SELECT b.close,b.pre_close,b.received_at,i.name FROM board_closes b
+      JOIN current_listings l ON l.symbol=b.symbol JOIN instruments i ON i.symbol=b.symbol
+      WHERE b.symbol=? AND b.trade_date=?`).get(symbol,day);
+    if(!r)return;
+    const lastPrice=Number(r.close),prevClose=Number(r.pre_close);
+    const eventTime=day+'T15:00:00+08:00',receivedTime=String(r.received_at);
+    if(!(lastPrice>0&&prevClose>0&&Date.parse(eventTime)<=Date.parse(receivedTime)&&Date.parse(receivedTime)<=+now))return;
+    return {symbol,name:String(r.name),eventTime,receivedTime,source:'Tushare daily · 收盘',origin:'DELAYED',
+      lastPrice,prevClose,changePct:(lastPrice/prevClose-1)*100,latencyMs:0,
+      openPrice:null,lowPrice:null,highPrice:null,volumeLots:null,turnoverCny:null};
+  }
+
+  pendingAdjusted(day:string){
+    return this.db.prepare(`SELECT i.symbol, b.close, min(d.trade_date) AS first, max(d.received_at) AS lastRead
+      FROM current_listings l JOIN instruments i ON i.symbol=l.symbol
+      JOIN board_closes b ON b.symbol=i.symbol AND b.trade_date=?
+      LEFT JOIN daily_bars d ON d.symbol=i.symbol AND d.timeframe='day' AND d.adjustment='QFQ'
+        AND d.source LIKE 'Tushare %' AND d.origin='REAL_AUTHORIZED'
+      GROUP BY i.symbol
+      HAVING (i.in_watchlist OR count(d.trade_date)>0)
+        AND (max(d.trade_date) IS NULL OR max(d.trade_date)<?)
+      ORDER BY i.in_watchlist DESC,lastRead DESC,i.symbol`).all(day,day) as unknown as
+      Array<{symbol:string;close:number;first:string|null}>;
+  }
+
+  // One cross-section for both the panorama and the portfolio breadth widget.
+  marketBreadthRows(){
+    const market=this.getCurrentMarket();
+    const expected=this.expectedCloseDay();
+    const sql=this.db.prepare(`SELECT i.symbol,i.industry,i.board,i.st_status,c.close,c.pre_close,c.trade_date
+      FROM ${this.relayOnly?'relay_directory':'instruments'} i LEFT JOIN board_closes c ON i.symbol=c.symbol
+      WHERE i.listing_status='LISTED' AND i.list_date<>'' AND i.industry<>'市场基准指数' AND i.list_date<=?`);
+    return sql.all(getShanghaiParts(new Date()).dateStr).map(r=>{
+      const symbol=String(r.symbol),q=market?.get(symbol);
+      const closed=!market&&expected&&r.trade_date===expected;
+      const latestPrice=q?.lastPrice??(closed?Number(r.close):null);
+      const prevClose=q?.prevClose??(closed?Number(r.pre_close):null);
+      const changePct=q?.changePct??(prevClose&&latestPrice?Number(((latestPrice/prevClose-1)*100).toFixed(4)):null);
+      return {symbol,industry:String(r.industry),board:r.board as WatchlistInstrument['board'],
+        stStatus:r.st_status as WatchlistInstrument['stStatus'],latestPrice,prevClose,changePct};
+    });
+  }
+
   getInstrument(symbol: string): WatchlistInstrument | null {
     const parsed = parseAShareSymbol(symbol);
     const row = this.db
       .prepare(
         `SELECT i.symbol, i.code, i.exchange, i.board, i.name, i.industry, i.pinyin, i.list_date, i.st_status, i.listing_status, i.in_watchlist,
-          (SELECT s.last_price FROM snapshot_ticks s WHERE s.symbol = i.symbol ORDER BY s.id DESC LIMIT 1) AS latest_price,
-          (SELECT s.prev_close FROM snapshot_ticks s WHERE s.symbol = i.symbol ORDER BY s.id DESC LIMIT 1) AS latest_prev_close,
-          (SELECT s.received_at FROM snapshot_ticks s WHERE s.symbol = i.symbol ORDER BY s.id DESC LIMIT 1) AS latest_updated_at
-         FROM instruments i
+          CASE WHEN substr(t.event_time,1,10) >= c.trade_date OR c.trade_date IS NULL THEN t.last_price ELSE c.close END AS latest_price,
+          CASE WHEN substr(t.event_time,1,10) >= c.trade_date OR c.trade_date IS NULL THEN t.prev_close ELSE c.pre_close END AS latest_prev_close,
+          CASE WHEN substr(t.event_time,1,10) >= c.trade_date OR c.trade_date IS NULL THEN t.event_time ELSE c.trade_date END AS latest_updated_at
+         FROM ${this.relayOnly?'relay_directory':'instruments'} i LEFT JOIN board_closes c ON c.symbol=i.symbol
+         LEFT JOIN snapshot_ticks t ON t.id=(SELECT s.id FROM ${this.relayOnly ? 'relay_ticks' : 'snapshot_ticks'} s WHERE s.symbol=i.symbol ORDER BY s.id DESC LIMIT 1)
          WHERE i.symbol = ?`,
       )
       .get(parsed.symbol) as Record<string, unknown> | undefined;
@@ -916,7 +1074,7 @@ export class InvestmentStore {
     const board = (options?.board || '').trim().toUpperCase();
     const watchlistOnly = Boolean(options?.watchlistOnly);
 
-    const conditions: string[] = [];
+    const conditions: string[] = this.relayOnly ? ["i.list_date <> ''"] : [];
     const params: Array<string | number> = [];
 
     if (watchlistOnly) {
@@ -942,7 +1100,7 @@ export class InvestmentStore {
            i.in_watchlist DESC,
            i.symbol ASC`
       : `ORDER BY i.in_watchlist DESC,
-           CASE WHEN EXISTS (SELECT 1 FROM snapshot_ticks s WHERE s.symbol = i.symbol) THEN 0 ELSE 1 END ASC,
+           CASE WHEN EXISTS (SELECT 1 FROM ${this.relayOnly ? 'relay_ticks' : 'snapshot_ticks'} s WHERE s.symbol = i.symbol) THEN 0 ELSE 1 END ASC,
            i.symbol ASC`;
 
     if (q) {
@@ -953,17 +1111,19 @@ export class InvestmentStore {
     const rows = this.db
       .prepare(
         `SELECT i.symbol, i.code, i.exchange, i.board, i.name, i.industry, i.pinyin, i.list_date, i.st_status, i.listing_status, i.in_watchlist,
-          (SELECT s.last_price FROM snapshot_ticks s WHERE s.symbol = i.symbol ORDER BY s.id DESC LIMIT 1) AS latest_price,
-          (SELECT s.prev_close FROM snapshot_ticks s WHERE s.symbol = i.symbol ORDER BY s.id DESC LIMIT 1) AS latest_prev_close,
-          (SELECT s.received_at FROM snapshot_ticks s WHERE s.symbol = i.symbol ORDER BY s.id DESC LIMIT 1) AS latest_updated_at
-         FROM instruments i
+          CASE WHEN substr(t.event_time,1,10) >= c.trade_date OR c.trade_date IS NULL THEN t.last_price ELSE c.close END AS latest_price,
+          CASE WHEN substr(t.event_time,1,10) >= c.trade_date OR c.trade_date IS NULL THEN t.prev_close ELSE c.pre_close END AS latest_prev_close,
+          CASE WHEN substr(t.event_time,1,10) >= c.trade_date OR c.trade_date IS NULL THEN t.event_time ELSE c.trade_date END AS latest_updated_at
+         FROM ${this.relayOnly?'relay_directory':'instruments'} i LEFT JOIN board_closes c ON c.symbol=i.symbol
+         LEFT JOIN snapshot_ticks t ON t.id=(SELECT s.id FROM ${this.relayOnly ? 'relay_ticks' : 'snapshot_ticks'} s WHERE s.symbol=i.symbol ORDER BY s.id DESC LIMIT 1)
          ${whereClause}
          ${orderClause}
          LIMIT ?`,
       )
       .all(...params) as Array<Record<string, unknown>>;
 
-    return rows.map((r) => this.mapInstrumentRow(r));
+    const market=this.getCurrentMarket(),expected=this.marketReader?this.expectedCloseDay():undefined;
+    return rows.map(r=>this.mapInstrumentRow(r,market,expected));
   }
 
   saveDailyBars(symbol: string, timeframe: Timeframe, bars: readonly DailyBar[]): number {
@@ -980,8 +1140,10 @@ export class InvestmentStore {
         low = excluded.low,
         volume_lots = excluded.volume_lots,
         source = excluded.source,
+        origin = excluded.origin,
         content_hash = excluded.content_hash,
         received_at = excluded.received_at
+        WHERE daily_bars.content_hash != excluded.content_hash OR daily_bars.source != excluded.source
     `);
     for (const bar of bars) {
       const hash = crypto
@@ -1012,7 +1174,7 @@ export class InvestmentStore {
     const rows = this.db
       .prepare(
         `SELECT trade_date, open, close, high, low, volume_lots, adjustment, origin, source
-         FROM daily_bars
+         FROM ${this.relayOnly ? 'relay_bars' : 'daily_bars'}
          WHERE symbol = ? AND timeframe = ? AND adjustment = ?
          ORDER BY trade_date ASC`,
       )
@@ -1060,7 +1222,7 @@ export class InvestmentStore {
       .prepare(
         `SELECT id, symbol, source, origin, last_price, prev_close, open_price, high_price, low_price,
                 volume_lots, turnover_cny, event_time, received_at, latency_ms
-         FROM snapshot_ticks
+         FROM ${this.relayOnly ? 'relay_ticks' : 'snapshot_ticks'}
          WHERE symbol = ?
          ORDER BY id DESC
          LIMIT ?`,
@@ -1087,13 +1249,70 @@ export class InvestmentStore {
       .reverse();
   }
 
-  getLatestPricesMap(): Record<string, { price: number; name?: string; source?: string }> {
+  // Current valuation and historical "as of" differ when a close arrives a day late.
+  private closingMarks(day:string,now:number,strictCutoff:boolean,maxAgeSeconds?:number){
+    const marks:Record<string,PriceMark>={};
+    const eventTime=day+'T15:00:00+08:00',event=Date.parse(eventTime);
+    const cutoff=strictCutoff?Math.min(now,Date.parse(day+'T23:59:59.999+08:00')):now;
+    if(!(event<=cutoff))return marks;
+    const rows=this.db.prepare('SELECT b.symbol,i.name,b.close,b.received_at FROM board_closes b JOIN instruments i ON b.symbol=i.symbol WHERE b.trade_date=?');
+    for(const r of rows.iterate(day)){
+      const receivedAt=String(r.received_at),received=Date.parse(receivedAt);
+      const mark={price:Number(r.close),name:String(r.name),source:'Tushare daily · 收盘',origin:'DELAYED',eventTime,receivedAt};
+      if(received>=event&&received<=cutoff&&mark.price>0&&Number.isFinite(mark.price)&&
+        (maxAgeSeconds===undefined||usableMark(mark,day,now,maxAgeSeconds)))marks[String(r.symbol)]=mark;
+    }
+    return marks;
+  }
+
+  getPriceMarksAt(day: string, now = Date.now(), maxAgeSeconds?: number): Record<string, PriceMark> {
+    const market=this.getCurrentMarket();
+    if(market&&day===getShanghaiParts(new Date()).dateStr){
+      const marks: Record<string, PriceMark> = {};
+      for(const [symbol,q] of market){
+        if(q.lastPrice===null)continue;
+        const mark={price:q.lastPrice,name:q.name,origin:q.origin,source:q.source,eventTime:q.eventTime,receivedAt:q.receivedTime};
+        // MarketFeed enforces exchange-session age. Order checks also need a wall-clock TTL.
+        if(maxAgeSeconds===undefined?Date.parse(mark.receivedAt)<=now&&Date.parse(mark.eventTime)<=now:
+          usableMark(mark,day,now,maxAgeSeconds))marks[symbol]=mark;
+      }
+      return marks;
+    }
+    const marks: Record<string, PriceMark> = this.marketReader?this.closingMarks(day,now,true,maxAgeSeconds):{};
+    const rows = this.db.prepare(`
+      SELECT s.symbol, i.name, s.last_price, s.source, s.origin, s.event_time, s.received_at
+      FROM ${this.relayOnly ? 'relay_ticks' : 'snapshot_ticks'} s
+      JOIN instruments i ON i.symbol = s.symbol
+      WHERE substr(s.event_time,1,10) BETWEEN date(?, '-1 day') AND ?
+      ORDER BY s.id DESC`).iterate(day, day);
+    for (const row of rows) {
+      const symbol = String(row.symbol);
+      const mark = {
+        price: Number(row.last_price), name: String(row.name), origin: String(row.origin),
+        source: String(row.source), eventTime: String(row.event_time), receivedAt: String(row.received_at),
+      };
+      if (!usableMark(mark, day, now, maxAgeSeconds)) continue;
+      if (!marks[symbol] || marketTimestamp(mark.eventTime) > marketTimestamp(marks[symbol].eventTime)) {
+        marks[symbol] = mark;
+      }
+    }
+    return marks;
+  }
+
+  getLatestPricesMap(): Record<string, { price: number; name?: string; source?: string; eventTime?: string; receivedAt?:string }> {
+    if(this.marketReader){
+      const market=this.getCurrentMarket();
+      if(market)return this.getPriceMarksAt(getShanghaiParts(new Date()).dateStr);
+      const day=this.expectedCloseDay();
+      if(!day)return {};
+      return {...this.getPriceMarksAt(day),...this.closingMarks(day,Date.now(),false)};
+    }
     const rows = this.db
       .prepare(
         `SELECT i.symbol, i.name, s.last_price, s.source
          FROM instruments i
          JOIN snapshot_ticks s ON s.id = (
-           SELECT id FROM snapshot_ticks WHERE symbol = i.symbol AND last_price IS NOT NULL ORDER BY id DESC LIMIT 1
+           SELECT id FROM ${this.relayOnly ? 'relay_ticks' : 'snapshot_ticks'} WHERE symbol = i.symbol AND last_price IS NOT NULL ORDER BY id DESC LIMIT 1
          )`,
       )
       .all() as Array<Record<string, unknown>>;
@@ -1211,11 +1430,11 @@ export class InvestmentStore {
       symbol
         ? this.db
             .prepare(
-              `SELECT latency_ms FROM snapshot_ticks WHERE symbol = ? ORDER BY id DESC LIMIT 200`,
+              `SELECT latency_ms FROM ${this.relayOnly ? 'relay_ticks' : 'snapshot_ticks'} WHERE symbol = ? ORDER BY id DESC LIMIT 200`,
             )
             .all(symbol)
         : this.db
-            .prepare(`SELECT latency_ms FROM snapshot_ticks ORDER BY id DESC LIMIT 200`)
+            .prepare(`SELECT latency_ms FROM ${this.relayOnly ? 'relay_ticks' : 'snapshot_ticks'} ORDER BY id DESC LIMIT 200`)
             .all()
     ) as Array<{ latency_ms: number }>;
 
@@ -1253,7 +1472,8 @@ export class InvestmentStore {
       .prepare(
         `SELECT id, portfolio_id, entry_type, symbol, trade_date, quantity, price_cny, fee_cny, tax_cny, cash_delta_cny, note, created_at
          FROM ledger_entries
-         WHERE portfolio_id = ?
+         WHERE portfolio_id = ? AND NOT EXISTS
+           (SELECT 1 FROM ledger_reversals r WHERE r.entry_id = ledger_entries.id)
          ORDER BY trade_date ASC, id ASC`,
       )
       .all(portfolioId) as Array<Record<string, unknown>>;
@@ -1302,11 +1522,30 @@ export class InvestmentStore {
     };
   }
 
-  deleteLedgerEntry(portfolioId: string, entryId: number): boolean {
-    const res = this.db
-      .prepare('DELETE FROM ledger_entries WHERE portfolio_id = ? AND id = ?')
-      .run(portfolioId, entryId);
-    return res.changes > 0;
+  listLedgerReversals(portfolioId: string) {
+    return this.db.prepare(`
+      SELECT e.id, e.entry_type AS entryType, e.symbol, e.trade_date AS tradeDate,
+        e.quantity, e.price_cny AS priceCny, e.cash_delta_cny AS cashDeltaCny, e.note,
+        e.created_at AS createdAt, r.reversed_at AS reversedAt, r.actor, r.reason
+      FROM ledger_reversals r JOIN ledger_entries e ON e.id = r.entry_id
+      WHERE e.portfolio_id = ? AND r.portfolio_id = ? ORDER BY r.reversed_at DESC
+    `).all(portfolioId, portfolioId);
+  }
+
+  reverseLedgerEntry(portfolioId: string, entryId: number, reason: string): void {
+    if (!reason.trim() || reason.length > 300) throw new Error('冲销原因须为 1 至 300 字');
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const entries = this.getLedgerEntries(portfolioId);
+      if (!entries.some((e) => e.id === entryId)) throw new Error('未找到有效流水，可能已冲销');
+      computePortfolioState(entries.filter((e) => e.id !== entryId), {}, '9999-12-31');
+      this.db.prepare(`INSERT INTO ledger_reversals(entry_id, portfolio_id, reason, actor, reversed_at)
+        VALUES (?, ?, ?, 'local-user', ?)`).run(entryId, portfolioId, reason.trim(), new Date().toISOString());
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
   }
 
   // ==========================================================================
@@ -1498,6 +1737,7 @@ export class InvestmentStore {
     symbol?: string;
     announcementId?: string;
     keyword?: string;
+    asOf?:number;
     limit?: number;
   }): DocumentChunk[] {
     const conditions: string[] = [];
@@ -1510,6 +1750,12 @@ export class InvestmentStore {
     if (params.symbol) {
       conditions.push('symbol = ?');
       args.push(params.symbol);
+    }
+    if (params.asOf!==undefined) {
+      conditions.push(`EXISTS (SELECT 1 FROM announcement_documents d WHERE d.announcement_id=announcement_chunks.announcement_id
+        AND d.symbol=announcement_chunks.symbol AND d.status='INGESTED' AND d.disclosed_time=announcement_chunks.disclosed_time
+        AND julianday(d.disclosed_time)<=julianday(d.ingested_at) AND julianday(d.ingested_at)<=julianday(?))`);
+      args.push(new Date(params.asOf).toISOString());
     }
     if (params.keyword?.trim()) {
       conditions.push('text LIKE ?');
@@ -1585,15 +1831,27 @@ export class InvestmentStore {
   listIntelligenceEvents(params: {
     symbol?: string;
     eventType?: string;
+    announcementId?:string;
+    asOf?:number;
     limit?: number;
   } = {}): IntelligenceEvent[] {
-    const conditions: string[] = [];
+    // An updated classifier can produce another event ID for the same PDF.
+    // Keep the previous record for audit, but only count the latest extraction.
+    const conditions: string[] = [`rowid IN (
+      SELECT rowid FROM (
+        SELECT rowid, ROW_NUMBER() OVER (PARTITION BY symbol,announcement_id ORDER BY julianday(available_time) DESC,rowid DESC) AS rn
+        FROM intelligence_events ${params.asOf===undefined?'':`WHERE julianday(available_time)<=julianday(?)
+          AND julianday(disclosed_time)<=julianday(available_time) AND julianday(created_at)<=julianday(?)`}
+      ) WHERE rn=1
+    )`];
     const args: Array<string | number> = [];
 
     if (params.symbol) {
       conditions.push('symbol = ?');
       args.push(params.symbol);
     }
+    if(params.asOf!==undefined){const iso=new Date(params.asOf).toISOString();args.unshift(iso,iso)}
+    if(params.announcementId){conditions.push('announcement_id = ?');args.push(params.announcementId)}
     if (params.eventType && params.eventType !== 'ALL') {
       conditions.push('event_type = ?');
       args.push(params.eventType);
@@ -1696,9 +1954,11 @@ export class InvestmentStore {
     this.db
       .prepare(
         `INSERT INTO research_runs
-          (run_id, skill_id, skill_version, symbol, announcement_id, status, model_used, requested_model, max_tool_turns, token_usage_json, current_step_index, total_steps, steps_json, citations_json, output_summary, epistemic_json, counter_thesis_json, review_status, review_note, reviewed_at, linked_thesis_id, injection_signals_json, error_message, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          (portfolio_id, evidence_json, evidence_use_json, run_id, skill_id, skill_version, symbol, announcement_id, status, model_used, requested_model, max_tool_turns, token_usage_json, current_step_index, total_steps, steps_json, citations_json, output_summary, epistemic_json, counter_thesis_json, review_status, review_note, reviewed_at, linked_thesis_id, injection_signals_json, error_message, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(run_id) DO UPDATE SET
+           evidence_use_json = excluded.evidence_use_json,
+           evidence_json = COALESCE(research_runs.evidence_json, excluded.evidence_json),
            skill_version = excluded.skill_version,
            status = excluded.status,
            model_used = excluded.model_used,
@@ -1720,6 +1980,8 @@ export class InvestmentStore {
            updated_at = excluded.updated_at`,
       )
       .run(
+        run.portfolioId ?? null, run.evidence ? JSON.stringify(run.evidence) : null,
+        run.evidenceUse ? JSON.stringify(run.evidenceUse) : null,
         run.runId,
         run.skillId,
         run.skillVersion ?? 'v1.1.0',
@@ -1750,6 +2012,9 @@ export class InvestmentStore {
 
   private mapResearchRunRow(r: Record<string, unknown>): ResearchRun {
     return {
+      portfolioId: typeof r.portfolio_id === 'string' ? r.portfolio_id : null,
+      evidenceUse: r.evidence_use_json ? JSON.parse(String(r.evidence_use_json)) : undefined,
+      evidence: r.evidence_json ? JSON.parse(String(r.evidence_json)) : undefined,
       runId: String(r.run_id),
       skillId: String(r.skill_id) as HarnessSkillId,
       skillVersion: typeof r.skill_version === 'string' ? r.skill_version : 'v1.1.0',
@@ -1797,10 +2062,10 @@ export class InvestmentStore {
     return row ? this.mapResearchRunRow(row) : null;
   }
 
-  listResearchRuns(limit = 20): ResearchRun[] {
+  listResearchRuns(limit = 20, portfolioId:string|null=null,symbol:string|null=null): ResearchRun[] {
     const rows = this.db
-      .prepare('SELECT * FROM research_runs ORDER BY updated_at DESC LIMIT ?')
-      .all(limit) as Array<Record<string, unknown>>;
+      .prepare('SELECT * FROM research_runs WHERE portfolio_id IS ? AND (? IS NULL OR symbol=?) ORDER BY updated_at DESC LIMIT ?')
+      .all(portfolioId,symbol,symbol,limit) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapResearchRunRow(r));
   }
 
@@ -1857,6 +2122,8 @@ export class InvestmentStore {
 
   private mapIntelligenceQaRow(r: Record<string, unknown>): IntelligenceQaMessage {
     return {
+      portfolioId:typeof r.portfolio_id==='string'?r.portfolio_id:null,
+      disclosure:r.disclosure_json ? JSON.parse(String(r.disclosure_json)):undefined,
       messageId: String(r.message_id),
       symbol: String(r.symbol),
       mode: r.mode === 'DEEP_REPORT' ? 'DEEP_REPORT' : ('QA' as IntelligenceQaMode),
@@ -1886,8 +2153,8 @@ export class InvestmentStore {
     this.db
       .prepare(
         `INSERT INTO intelligence_qa_messages
-          (message_id, symbol, mode, question, answer_markdown, verdict_json, epistemic_json, citations_json, model_used, token_usage_json, linked_thesis_id, blocked_signals_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          (portfolio_id, disclosure_json, message_id, symbol, mode, question, answer_markdown, verdict_json, epistemic_json, citations_json, model_used, token_usage_json, linked_thesis_id, blocked_signals_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(message_id) DO UPDATE SET
            answer_markdown = excluded.answer_markdown,
            verdict_json = excluded.verdict_json,
@@ -1899,6 +2166,7 @@ export class InvestmentStore {
            blocked_signals_json = excluded.blocked_signals_json`,
       )
       .run(
+        msg.portfolioId ?? null, msg.disclosure ? JSON.stringify(msg.disclosure):null,
         msg.messageId,
         msg.symbol,
         msg.mode,
@@ -1923,20 +2191,20 @@ export class InvestmentStore {
     return row ? this.mapIntelligenceQaRow(row) : null;
   }
 
-  listIntelligenceQaMessages(symbol: string, limit = 30): IntelligenceQaMessage[] {
+  listIntelligenceQaMessages(symbol: string, limit = 30, portfolioId:string|null=null): IntelligenceQaMessage[] {
     const rows = this.db
       .prepare(
         `SELECT * FROM intelligence_qa_messages
-         WHERE symbol = ?
+         WHERE symbol = ? AND portfolio_id IS ?
          ORDER BY created_at DESC
          LIMIT ?`,
       )
-      .all(symbol, limit) as Array<Record<string, unknown>>;
+      .all(symbol, portfolioId, limit) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapIntelligenceQaRow(r));
   }
 
-  clearIntelligenceQaMessages(symbol: string): number {
-    const res = this.db.prepare('DELETE FROM intelligence_qa_messages WHERE symbol = ?').run(symbol);
+  clearIntelligenceQaMessages(symbol: string, portfolioId:string|null=null): number {
+    const res = this.db.prepare('DELETE FROM intelligence_qa_messages WHERE symbol = ? AND portfolio_id IS ?').run(symbol,portfolioId);
     return Number(res.changes ?? 0);
   }
 
@@ -1971,6 +2239,8 @@ export class InvestmentStore {
         updated_at = excluded.updated_at
     `);
     for (const r of records) {
+      const payload=JSON.stringify(r);
+
       stmt.run(
         r.symbol,
         r.reportDate,
@@ -1979,7 +2249,7 @@ export class InvestmentStore {
         r.revisedDate,
         r.origin,
         r.source,
-        JSON.stringify(r),
+        payload,
         now,
       );
     }
@@ -1987,33 +2257,58 @@ export class InvestmentStore {
   }
 
   getFinancialStatements(symbol: string, pitAsOfDate?: string): FinancialStatementRecord[] {
-    const rows = (
-      pitAsOfDate
-        ? this.db
-            .prepare(
-              `SELECT payload_json, disclosed_date
-               FROM financial_statements
-               WHERE symbol = ? AND disclosed_date <= ?
-               ORDER BY report_date DESC`,
-            )
-            .all(symbol, pitAsOfDate)
-        : this.db
-            .prepare(
-              `SELECT payload_json, disclosed_date
-               FROM financial_statements
-               WHERE symbol = ?
-               ORDER BY report_date DESC`,
-            )
-            .all(symbol)
-    ) as Array<{ payload_json: string; disclosed_date: string }>;
+    if (!pitAsOfDate) {
+      return this.db.prepare('SELECT payload_json FROM financial_statements WHERE symbol=? ORDER BY report_date DESC')
+        .all(symbol).map((row) => JSON.parse(String(row.payload_json)) as FinancialStatementRecord);
+    }
+    // Disclosure-date reconstruction. Strict replay uses getFinancialStatementsAsKnown.
+    const selected = new Map<string, FinancialStatementRecord>();
+    for (const item of this.getStatementHistory(symbol)) {
+      if (item.reportDate > item.disclosedDate || item.disclosedDate > pitAsOfDate ||
+          (item.revisedDate && item.revisedDate > pitAsOfDate)) continue;
+      selected.set(item.reportDate, item);
+    }
+    return [...selected.values()].sort((a,b) => b.reportDate.localeCompare(a.reportDate));
+  }
 
-    return rows.map((r) => {
-      const parsed = JSON.parse(r.payload_json) as FinancialStatementRecord;
-      return {
-        ...parsed,
-        disclosedDate: r.disclosed_date,
-      };
+  getStatementHistory(symbol: string): FinancialStatementRecord[] {
+    const rows = this.db.prepare(`SELECT payload_json, recorded_at FROM financial_statement_versions
+      WHERE symbol=? ORDER BY report_date, recorded_at, id`).all(symbol);
+    const seen = new Set<string>();
+    return rows.map((row) => {
+      const item = JSON.parse(String(row.payload_json)) as FinancialStatementRecord;
+      // Later changes cannot be backdated to the first publication.
+      if (seen.has(item.reportDate)) {
+        const receivedDay = new Date(Date.parse(String(row.recorded_at)) + 28800000).toISOString().slice(0, 10);
+        if (!item.revisedDate || item.revisedDate < receivedDay) item.revisedDate = receivedDay;
+      }
+      seen.add(item.reportDate);
+      return item;
     });
+  }
+
+  getFinancialStatementsAsKnown(symbol: string, asOf: string): FinancialStatementRecord[] {
+    if (!Number.isFinite(Date.parse(asOf))) return [];
+    const cutoff=new Date(asOf).toISOString();
+    const day=new Date(Date.parse(cutoff)+28800000).toISOString().slice(0,10);
+    const rows=this.db.prepare(`SELECT payload_json,recorded_at FROM financial_statement_versions
+      WHERE symbol=? AND julianday(recorded_at)<=julianday(?) ORDER BY report_date DESC,julianday(recorded_at) DESC,id DESC`).all(symbol,cutoff) as Array<{payload_json:string;recorded_at:string}>;
+    const latest=new Map<string,FinancialStatementRecord>();
+    for(const row of rows){
+      const item=JSON.parse(row.payload_json) as FinancialStatementRecord;
+      if(item.symbol!==symbol || latest.has(item.reportDate)||!['REAL_PUBLIC_PROBE','REAL_AUTHORIZED'].includes(item.origin))continue;
+      if(![item.reportDate,item.disclosedDate,item.revisedDate??day].every(d=>/^\d{4}-\d\d-\d\d$/.test(d)&&Number.isFinite(Date.parse(d))&&d<=day))continue;
+      if(item.reportDate<=item.disclosedDate && Date.parse(row.recorded_at)<=Date.parse(cutoff))latest.set(item.reportDate,item);
+    }
+    return [...latest.values()];
+  }
+
+  getDailyBarsKnown(symbol:string,asOf:string):Array<DailyBar & {receivedAt:string}> {
+    if(!Number.isFinite(Date.parse(asOf)))return [];
+    const rows=this.db.prepare(`SELECT trade_date,open,close,high,low,volume_lots,adjustment,origin,source,received_at
+      FROM ${this.relayOnly?'relay_bars':'daily_bars'} WHERE symbol=? AND timeframe='day' AND adjustment='NONE'
+      AND origin='REAL_AUTHORIZED' AND source LIKE 'Tushare%' AND julianday(received_at)<=julianday(?) ORDER BY trade_date`).all(symbol,asOf) as Array<Record<string,unknown>>;
+    return rows.filter(r=>Date.parse(String(r.received_at))>=Date.parse(`${r.trade_date}T15:00:00+08:00`) && Number(r.close)>0).map(r=>({date:String(r.trade_date),open:Number(r.open),close:Number(r.close),high:Number(r.high),low:Number(r.low),volumeLots:Number(r.volume_lots),adjustment:'NONE' as const,origin:'REAL_AUTHORIZED' as const,source:String(r.source),receivedAt:String(r.received_at)}));
   }
 
   getFinancialStatementsMap(symbols: readonly string[]): Record<string, FinancialStatementRecord[]> {
@@ -2424,6 +2719,13 @@ export class InvestmentStore {
     return this.getShadowOrderById(order.orderId) as ShadowOrderRecord;
   }
 
+  listOpenShadowOrders(portfolioId?: string): ShadowOrderRecord[] {
+    const rows = this.db.prepare(`SELECT * FROM shadow_orders
+      WHERE status IN ('SUBMITTED','PARTIAL_FILLED','UNKNOWN_PENDING')
+        AND (? IS NULL OR portfolio_id = ?)`).all(portfolioId ?? null, portfolioId ?? null);
+    return rows.map((row) => this.mapShadowOrderRow(row));
+  }
+
   listShadowOrders(portfolioId?: string, limit = 60): ShadowOrderRecord[] {
     const rows = (
       portfolioId
@@ -2587,8 +2889,8 @@ export class InvestmentStore {
     const rows = this.db
       .prepare(
         `SELECT i.industry,
-          (SELECT s.last_price FROM snapshot_ticks s WHERE s.symbol = i.symbol ORDER BY s.id DESC LIMIT 1) AS latest_price,
-          (SELECT s.prev_close FROM snapshot_ticks s WHERE s.symbol = i.symbol ORDER BY s.id DESC LIMIT 1) AS latest_prev_close
+          (SELECT s.last_price FROM ${this.relayOnly ? 'relay_ticks' : 'snapshot_ticks'} s WHERE s.symbol = i.symbol ORDER BY s.id DESC LIMIT 1) AS latest_price,
+          (SELECT s.prev_close FROM ${this.relayOnly ? 'relay_ticks' : 'snapshot_ticks'} s WHERE s.symbol = i.symbol ORDER BY s.id DESC LIMIT 1) AS latest_prev_close
          FROM instruments i
          WHERE i.industry != '' AND i.industry != '待分类' AND i.industry != '未分类' AND i.industry != '市场基准指数'`,
       )
@@ -2621,7 +2923,7 @@ export class InvestmentStore {
         `SELECT i.symbol, i.board, i.st_status, s.last_price, s.prev_close, s.turnover_cny
          FROM instruments i
          JOIN snapshot_ticks s ON s.id = (
-           SELECT id FROM snapshot_ticks WHERE symbol = i.symbol ORDER BY id DESC LIMIT 1
+           SELECT id FROM ${this.relayOnly ? 'relay_ticks' : 'snapshot_ticks'} WHERE symbol = i.symbol ORDER BY id DESC LIMIT 1
          )
          WHERE i.industry != '市场基准指数'`,
       )
@@ -2741,10 +3043,10 @@ export class InvestmentStore {
       return Number(r?.c ?? 0);
     };
     return {
-      instrumentsCount: count('SELECT COUNT(*) AS c FROM instruments'),
-      watchlistCount: count('SELECT COUNT(*) AS c FROM instruments WHERE in_watchlist = 1'),
-      dailyBarsCount: count('SELECT COUNT(*) AS c FROM daily_bars'),
-      snapshotTicksCount: count('SELECT COUNT(*) AS c FROM snapshot_ticks'),
+      instrumentsCount: count(`SELECT COUNT(*) AS c FROM ${this.relayOnly ? 'relay_directory' : 'instruments'}`),
+      watchlistCount: count(`SELECT COUNT(*) AS c FROM ${this.relayOnly ? 'relay_directory' : 'instruments'} WHERE in_watchlist = 1`),
+      dailyBarsCount: count(`SELECT COUNT(*) AS c FROM ${this.relayOnly ? 'relay_bars' : 'daily_bars'}`),
+      snapshotTicksCount: count(`SELECT COUNT(*) AS c FROM ${this.relayOnly ? 'relay_ticks' : 'snapshot_ticks'}`),
       announcementsCount: count('SELECT COUNT(*) AS c FROM announcements'),
       ingestedDocumentsCount: count("SELECT COUNT(*) AS c FROM announcement_documents WHERE status = 'INGESTED'"),
       financialStatementsCount: count('SELECT COUNT(*) AS c FROM financial_statements'),
@@ -2767,7 +3069,7 @@ export class InvestmentStore {
     const rows = this.db
       .prepare(
         `SELECT symbol, name, industry, board, st_status
-         FROM instruments
+         FROM ${this.relayOnly ? 'relay_directory' : 'instruments'}
          WHERE industry != '市场基准指数'`,
       )
       .all() as Array<Record<string, unknown>>;
@@ -2818,7 +3120,7 @@ export class InvestmentStore {
     const dates = this.db
       .prepare(
         `SELECT DISTINCT trade_date
-         FROM daily_bars
+         FROM ${this.relayOnly ? 'relay_bars' : 'daily_bars'}
          WHERE timeframe = 'day' AND adjustment = 'QFQ'
          ORDER BY trade_date DESC
          LIMIT ?`,
@@ -2829,7 +3131,7 @@ export class InvestmentStore {
     const rows = this.db
       .prepare(
         `SELECT symbol, trade_date, open, high, low, close, volume_lots
-         FROM daily_bars
+         FROM ${this.relayOnly ? 'relay_bars' : 'daily_bars'}
          WHERE timeframe = 'day' AND adjustment = 'QFQ' AND trade_date >= ?
          ORDER BY symbol ASC, trade_date ASC`,
       )
@@ -2881,7 +3183,9 @@ export class InvestmentStore {
       .get() as { payload_json?: string } | undefined;
     if (!row?.payload_json) return null;
     try {
-      return JSON.parse(row.payload_json) as ShortTermRadarSnapshot;
+      const radar=JSON.parse(row.payload_json) as ShortTermRadarSnapshot;
+      if(this.relayOnly && (radar.dataScope!=='FULL_MARKET_TUSHARE' || !('dataStatus' in radar)))return null;
+      return radar;
     } catch {
       return null;
     }
@@ -2893,9 +3197,7 @@ export class InvestmentStore {
         `INSERT INTO short_term_ai_forecasts
           (forecast_id, trade_date, focus_symbol, focus_question, payload_json, linked_thesis_id, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(forecast_id) DO UPDATE SET
-           payload_json = excluded.payload_json,
-           linked_thesis_id = excluded.linked_thesis_id`,
+         ON CONFLICT(forecast_id) DO NOTHING`,
       )
       .run(
         forecast.forecastId,
@@ -2961,6 +3263,34 @@ export class InvestmentStore {
   // Broad Market & All-Sector Structure Persistence
   // ============================================================================
 
+  // A directory price is a dated reference close. It must never become a live tick for risk or trading.
+  saveBoardCoverage(snapshot: MarketSectorStructureSnapshot,
+    byDay: Record<string, import('../core/shortTermLeaderEngine.ts').MarketDailyRow[]>,
+    metrics: StockDailyBasicMetrics[]) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const put = this.db.prepare(`INSERT INTO board_closes VALUES (?,?,?,?,?)
+        ON CONFLICT(symbol) DO UPDATE SET trade_date=excluded.trade_date, close=excluded.close,
+        pre_close=excluded.pre_close, received_at=excluded.received_at
+        WHERE excluded.trade_date > board_closes.trade_date OR
+          (excluded.trade_date=board_closes.trade_date AND (excluded.close!=board_closes.close OR excluded.pre_close!=board_closes.pre_close))`);
+      for(const [date, rows] of Object.entries(byDay)){
+        for(const r of rows){
+          if(r.tradeDate!==date)throw new Error('交易日不一致');
+          if(date===snapshot.tradeDate)put.run(r.symbol,date,r.close,r.preClose,snapshot.syncedAt);
+          this.saveDailyBars(r.symbol,'day',[{date,open:r.open,close:r.close,high:r.high,low:r.low,
+            volumeLots:r.volumeLots,adjustment:'NONE',origin:'REAL_AUTHORIZED',source:'Tushare daily · 不复权'}]);
+        }
+      }
+      for (const item of metrics) this.saveDailyBasic(item);
+      this.saveMarketSectorSnapshot(snapshot);
+      this.db.exec('COMMIT');
+    } catch(e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
+  }
+
   saveMarketSectorSnapshot(snapshot: MarketSectorStructureSnapshot): void {
     this.db
       .prepare(
@@ -2996,7 +3326,9 @@ export class InvestmentStore {
       .get() as { payload_json?: string } | undefined;
     if (!row?.payload_json) return null;
     try {
-      return JSON.parse(row.payload_json) as MarketSectorStructureSnapshot;
+      const board=JSON.parse(row.payload_json) as MarketSectorStructureSnapshot;
+      if(this.relayOnly && (board.dataScope!=='FULL_MARKET_TUSHARE' || board.indices.some(i=>!i.source.startsWith('Tushare'))))return null;
+      return board;
     } catch {
       return null;
     }
@@ -3045,7 +3377,7 @@ export class InvestmentStore {
     const rows = this.db
       .prepare(
         `SELECT symbol, COUNT(*) AS cnt
-         FROM daily_bars
+         FROM ${this.relayOnly ? 'relay_bars' : 'daily_bars'}
          WHERE timeframe = 'day' AND adjustment = 'QFQ'
          GROUP BY symbol
          HAVING COUNT(*) >= ?`,
@@ -3152,8 +3484,8 @@ export class InvestmentStore {
     if (!existing) return null;
     const updated: StockDeepSeekForecastRecord = { ...existing, promotedThesisId: thesisId };
     this.db
-      .prepare('UPDATE stock_ai_forecasts SET linked_thesis_id = ?, payload_json = ? WHERE forecast_id = ?')
-      .run(thesisId, JSON.stringify(updated), forecastId);
+      .prepare('UPDATE stock_ai_forecasts SET linked_thesis_id = ? WHERE forecast_id = ?')
+      .run(thesisId, forecastId);
     return updated;
   }
 }

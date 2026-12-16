@@ -26,7 +26,7 @@ test('parseSinaQuote and parseEastmoneyQuote handle valid and malformed payloads
     'var hq_str_sh600519="贵州茅台,1518.000,1513.000,1532.880,1532.880,1507.500,1532.000,1532.880,4323007,6585975168.000,400,1532.000,200,1531.000,100,1530.900,100,1530.110,200,1530.100,129,1532.880,100,1532.900,200,1532.940,300,1532.950,4400,1532.980,2026-12-07,15:00:00,00,";';
   const sina = parseSinaQuote(sinaSample, '600519.SH', '2026-12-07T08:00:00.000Z', 80);
   assert.ok(sina);
-  assert.equal(sina.volumeLots, 43230);
+  assert.equal(sina.volumeLots, 4323007 / 100);
   assert.equal(sina.lastPrice, 1532.88);
 
   const em = parseEastmoneyQuote(

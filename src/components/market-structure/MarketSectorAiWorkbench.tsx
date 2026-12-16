@@ -133,8 +133,8 @@ export const MarketSectorAiWorkbench: React.FC<MarketSectorAiWorkbenchProps> = (
             className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
           >
             <option value="">默认 ({deepseekDefaultModel})</option>
-            <option value="deepseek-chat">deepseek-chat</option>
-            <option value="deepseek-reasoner">deepseek-reasoner</option>
+            <option value="deepseek-flash">deepseek-flash</option>
+            <option value="deepseek-v4-pro">deepseek-v4-pro</option>
           </select>
           <span
             className={`font-mono text-[11px] ${

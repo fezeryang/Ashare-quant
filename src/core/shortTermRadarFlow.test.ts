@@ -9,7 +9,8 @@ import {
 } from '../server/shortTermRadarService.ts';
 import { InvestmentStore } from '../server/storage.ts';
 
-test('shortTermRadarService persists snapshots, runs DeepSeek anticipation forecast, blocks prompt injection, and promotes thesis', async () => {
+test('shortTermRadarService persists snapshots, runs DeepSeek anticipation forecast, blocks prompt injection, and promotes thesis', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-14T10:00:00+08:00') });
   const store = new InvestmentStore(':memory:');
   const origKey = process.env.DEEPSEEK_API_KEY;
   process.env.DEEPSEEK_API_KEY = 'sk-test-short-term-only';

@@ -42,16 +42,6 @@ export const HARNESS_READONLY_TOOLS: readonly HarnessToolDef[] = [
     dataScope: 'SQLite 每日指标库（只读）',
   },
   {
-    name: 'get_portfolio_holdings',
-    description: '读取指定标的在真实账户账簿中的持仓股数、成本、仓位权重与自选关联（只读）',
-    readOnly: true,
-    riskTier: 'SAFE_READ_ONLY',
-    inputContract: '{ symbol: "600519.SH" }',
-    outputContract: '{ inWatchlist, totalSharesHeld, holdings: [{ portfolioId, shares, avgCostCny, weightPct }] }',
-    timeoutMs: 3000,
-    dataScope: 'SQLite 账簿事件重放视图（只读，严禁改账）',
-  },
-  {
     name: 'search_announcement_chunks',
     description: '按标的与关键词检索已解析落库的巨潮 PDF 原文切片（附页码/段落号与披露时间）',
     readOnly: true,
@@ -145,9 +135,8 @@ export const HARNESS_SKILLS: readonly HarnessSkillDef[] = [
       'get_structured_events',
       'get_quote_snapshot',
       'get_daily_valuation',
-      'get_portfolio_holdings',
     ],
-    methodology: '将巨潮 PDF 切片隔离在非信任 XML 数据包内，提取事实数值与事件类型，核对持仓/自选敞口，并区分已证实事实、假设推断与缺失的一级市场/一致预期信息。',
+    methodology: '将巨潮 PDF 切片隔离在非信任 XML 数据包内，提取事实数值与事件类型，仅使用公开证据，并区分已证实事实、假设推断与缺失的一级市场/一致预期信息。',
     requiredInputs: ['A 股标准代码', '已入库巨潮 PDF 原文切片（优先绑定指定公告）'],
     workflowSteps: [
       '扫描公告切片与研究提示中的提示词注入风险',
@@ -163,7 +152,7 @@ export const HARNESS_SKILLS: readonly HarnessSkillDef[] = [
     limitations: [
       '依赖已下载并完成文本提取的 PDF 切片；纯扫描图片型 PDF 若无文字层需人工核查原件',
     ],
-    defaultModel: 'deepseek-chat',
+    defaultModel: 'deepseek-flash',
     boundaryNote: '公告正文严格隔离为非信任文本；未配置 DEEPSEEK_API_KEY 时如实返回 AWAITING_MODEL_KEY，绝不伪造研报。',
     status: 'ACTIVE',
   },
@@ -197,7 +186,7 @@ export const HARNESS_SKILLS: readonly HarnessSkillDef[] = [
     limitations: [
       '结论仅供个人投研复核参考，不构成自动买卖指令或DCF参数自动覆盖',
     ],
-    defaultModel: 'deepseek-reasoner',
+    defaultModel: 'deepseek-v4-pro',
     boundaryNote: '纯只读基本面研究 Skill，无法修改 DCF 估值模型参数、账簿记录或触发下单。',
     status: 'ACTIVE',
   },
@@ -215,7 +204,6 @@ export const HARNESS_SKILLS: readonly HarnessSkillDef[] = [
       'get_financial_summary',
       'get_daily_valuation',
       'get_quote_snapshot',
-      'get_portfolio_holdings',
       'evaluate_ashare_risk',
     ],
     methodology: '围绕“哪些证据会让当前投资假设彻底失效”展开对抗性审查：检查业绩增速可持续性、减持/质押/监管问询风险、估值透支及组合单一持仓集中风险。',
@@ -233,42 +221,27 @@ export const HARNESS_SKILLS: readonly HarnessSkillDef[] = [
     limitations: [
       '反方视角旨在对冲确认偏误，最终决策权始终归属用户本人',
     ],
-    defaultModel: 'deepseek-reasoner',
+    defaultModel: 'deepseek-v4-pro',
     boundaryNote: '严格只读；任何情况下均不得绕过独立风控网关（RMS）或自动提交/修改订单。',
     status: 'ACTIVE',
   },
   {
     id: 'skill-portfolio-impact',
-    name: '组合持仓与风险暴露联动评估',
-    version: 'v1.1.0',
-    description: '将标的近期公告事件、估值波动与真实账簿持仓权重、T+1 锁仓状态联动分析，识别集中度、相关性与流动性潜在冲击。',
-    stage: 'M2+M4 / FR-04 持仓影响联动',
-    readOnly: true,
-    requiresLlmForDeepSynthesis: true,
+    name: '公开事件风险研判',
+    version: 'v1.2.0',
+    description: '仅研判公开信息。持仓影响需在本机组合模块另行核对。',
+    stage: 'FR-04', readOnly: true, requiresLlmForDeepSynthesis: true,
     allowedTools: [
-      'get_portfolio_holdings',
       'get_quote_snapshot',
       'get_daily_valuation',
       'get_structured_events',
       'search_announcement_chunks',
       'evaluate_ashare_risk',
     ],
-    methodology: '从真实账簿重放结果读取标的当前持仓股数、成本与权重，结合 T+1 可卖限制、涨跌停约束和最新公告事件，评估对组合净值与风险预算的潜在影响。',
-    requiredInputs: ['A 股标准代码', '本地真实账簿持仓与最新行情/公告数据'],
-    workflowSteps: [
-      '检查提示词与外部文本注入边界',
-      '读取真实账簿持仓、自选状态、最新事件与涨跌停约束',
-      '调用 DeepSeek 评估事件对持仓与现金缓冲的传导路径',
-      '生成只读影响评估与人工复核建议（绝不生成自动执行指令）',
-    ],
-    qualityCriteria: [
-      '若当前账户未持有该标的，必须如实说明“当前零持仓/仅在自选或观察中”',
-      '禁止输出直接绕过 RMS 的具体下单指令',
-    ],
-    limitations: [
-      '仅做研究侧风险影响评估，任何调仓必须回到组合管理模块经 RMS 校验并由人工确认',
-    ],
-    defaultModel: 'deepseek-chat',
+    methodology:'核对公开事件与价格风险，禁止推测用户持仓。',
+    requiredInputs:['证券代码'], workflowSteps:['检查公开输入','核验公告','列出风险与缺口'],
+    qualityCriteria:['不得推测账户情况'], limitations:['不向模型提供持仓或资金数据'],
+    defaultModel: 'deepseek-flash',
     boundaryNote: '账簿严格只读，无法写入现金流水、成交记录或调仓计划。',
     status: 'ACTIVE',
   },
@@ -286,7 +259,6 @@ export const HARNESS_SKILLS: readonly HarnessSkillDef[] = [
       'get_quote_snapshot',
       'search_announcement_chunks',
       'get_structured_events',
-      'get_portfolio_holdings',
       'evaluate_ashare_risk',
       'scan_data_quality',
     ],
@@ -306,7 +278,7 @@ export const HARNESS_SKILLS: readonly HarnessSkillDef[] = [
     limitations: [
       '仅服务中短线（5–60 交易日）研究与风控辅助，不包含实盘自动下单权限',
     ],
-    defaultModel: 'deepseek-reasoner',
+    defaultModel: 'deepseek-v4-pro',
     boundaryNote: '严格只读；严禁绕过独立风控网关（RMS）下单或改写真实账簿。',
     status: 'ACTIVE',
   },
@@ -323,7 +295,6 @@ export const HARNESS_SKILLS: readonly HarnessSkillDef[] = [
       'get_daily_valuation',
       'get_structured_events',
       'get_financial_summary',
-      'get_portfolio_holdings',
       'evaluate_ashare_risk',
       'scan_data_quality',
     ],
@@ -343,7 +314,7 @@ export const HARNESS_SKILLS: readonly HarnessSkillDef[] = [
     limitations: [
       '市场情绪与事件演化具有高度不确定性，输出仅为先手研究计划与观察清单，绝不触发自动实盘交易',
     ],
-    defaultModel: 'deepseek-chat',
+    defaultModel: 'deepseek-flash',
     boundaryNote: '严格只读研究推演；外部 7×24 快讯强制 XML 隔离，严禁绕过独立风控网关（RMS）下单。',
     status: 'ACTIVE',
   },
@@ -359,7 +330,6 @@ export const HARNESS_SKILLS: readonly HarnessSkillDef[] = [
       'get_quote_snapshot',
       'get_daily_valuation',
       'get_structured_events',
-      'get_portfolio_holdings',
       'evaluate_ashare_risk',
       'scan_data_quality',
     ],
@@ -379,7 +349,7 @@ export const HARNESS_SKILLS: readonly HarnessSkillDef[] = [
     limitations: [
       '行业分类采用本地同步的权威 A 股行业主数据，未接入盘中分时主力大单逐笔资金时将显式标注',
     ],
-    defaultModel: 'deepseek-chat',
+    defaultModel: 'deepseek-flash',
     boundaryNote: '严格只读大盘与板块结构分析；绝不触发自动交易或修改真实账簿。',
     status: 'ACTIVE',
   },
@@ -415,13 +385,15 @@ export function resolveAllowedDeepSeekModel(
   requestedModel: string | null | undefined,
   defaultModel: string,
 ): string {
-  const cleaned = typeof requestedModel === 'string' ? requestedModel.trim() : '';
+  const route = (model:string) => model === 'deepseek-chat' ? 'deepseek-flash' : model === 'deepseek-reasoner' ? 'deepseek-v4-pro' : model;
+  const cleaned = typeof requestedModel === 'string' ? route(requestedModel.trim()) : '';
+  defaultModel = route(defaultModel);
   if (!cleaned || cleaned === 'default') {
     return defaultModel;
   }
-  const allowlist = new Set([defaultModel, 'deepseek-chat', 'deepseek-reasoner']);
+  const allowlist = new Set([defaultModel, 'deepseek-flash', 'deepseek-v4-pro']);
   if (!allowlist.has(cleaned)) {
-    throw new Error(`不支持的模型路由：${cleaned}（仅允许默认模型、deepseek-chat 或 deepseek-reasoner）`);
+    throw new Error(`不支持的模型路由：${cleaned}（仅允许默认模型、deepseek-flash 或 deepseek-v4-pro）`);
   }
   return cleaned;
 }

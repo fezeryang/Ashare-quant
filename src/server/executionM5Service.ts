@@ -5,7 +5,10 @@ import {
   roundCnyCents,
 } from '../core/ashareRules.ts';
 import { getAShareSessionState } from '../core/calendar.ts';
+import { usableMark } from '../core/quoteTime.ts';
 import { computePortfolioState, estimateAShareFees } from '../core/ledger.ts';
+import { estimateOrderCosts } from '../core/tradeCosts.ts';
+import { compareStatement } from './portfolioReconciliation.ts';
 import {
   canTransitionShadowOrder,
   computeSimulatedFillPrice,
@@ -88,6 +91,48 @@ export function getShadowExecutionState(
   };
 }
 
+// During trading the active batch is authoritative, including when it is empty.
+// A live quote has no replay id and is never written into the closing-tick table.
+export function getRiskQuote(store: InvestmentStore, symbol: string) {
+  const market = store.getCurrentMarket();
+  if (market === undefined) return store.getReplayTicks(symbol, 1).at(-1) ?? null;
+  const quote = market.get(symbol);
+  if (!quote || quote.symbol !== symbol) return null;
+  const {receivedTime, ...tick} = quote;
+  return {...tick, id: null, receivedAt: receivedTime};
+}
+
+function freshRiskQuote(quote: ReturnType<typeof getRiskQuote>, day: string, maxAge: number) {
+  return quote && quote.lastPrice !== null && quote.prevClose !== null &&
+    Number.isFinite(quote.prevClose) && quote.prevClose > 0 &&
+    usableMark({ ...quote, price: quote.lastPrice }, day, Date.now(), maxAge);
+}
+
+export function orderCapacity(
+  store: InvestmentStore, portfolioId: string, symbol: string, computed: ComputedPortfolioState, slippageBps: number,
+) {
+  const position = computed.positions.find(p => p.symbol === symbol);
+  let availableCashCny = computed.cashCny;
+  let sellableShares = position?.sellableShares ?? 0;
+  let existingPositionValueCny = position?.marketValueCny ?? 0;
+  let totalPortfolioEquityCny = computed.totalEquityCny ?? 0;
+  for (const order of store.listOpenShadowOrders(portfolioId)) {
+    const remaining = order.orderedShares - order.filledShares;
+    if (remaining <= 0) continue;
+    if (order.side === 'SELL') {
+      if (order.symbol === symbol) sellableShares -= remaining;
+      continue;
+    }
+    const gross = roundCnyCents(remaining * order.limitPriceCny);
+    const {totalFriction} = estimateOrderCosts('BUY', gross, slippageBps);
+    availableCashCny = roundCnyCents(availableCashCny - gross - totalFriction);
+    totalPortfolioEquityCny = roundCnyCents(totalPortfolioEquityCny - totalFriction);
+    if (order.symbol === symbol) existingPositionValueCny = roundCnyCents(existingPositionValueCny + gross);
+  }
+  return { availableCashCny: Math.max(0, availableCashCny), sellableShares: Math.max(0, sellableShares),
+    existingPositionValueCny, totalPortfolioEquityCny };
+}
+
 export async function submitShadowOrder(
   store: InvestmentStore,
   params: {
@@ -126,52 +171,33 @@ export async function submitShadowOrder(
     throw new Error('委托方向仅支持 BUY / SELL');
   }
 
-  const limitPriceCny = roundCnyCents(Number(params.limitPriceCny));
-  const quantity = Math.trunc(Number(params.quantity));
-  const instruments = store.listInstruments(parsed.code);
-  const inst = instruments.find((i) => i.symbol === parsed.symbol);
+  const limitPriceCny = Number(params.limitPriceCny);
+  const quantity = Number(params.quantity);
+  const inst = store.getInstrument(parsed.symbol);
   const secName = inst?.name || parsed.symbol;
   const stStatus = inst?.stStatus ?? 'NORMAL';
   const listingStatus = inst?.listingStatus ?? 'LISTED';
 
-  if (params.syncQuoteIfMissing) {
-    const existingTicks = store.getReplayTicks(parsed.symbol, 1);
-    const latest = existingTicks.at(-1);
-    const ageSec = latest ? (Date.now() - Date.parse(latest.receivedAt)) / 1000 : Number.POSITIVE_INFINITY;
-    if (!latest || latest.lastPrice === null || ageSec > (params.quoteMaxAgeSec ?? 1800)) {
-      await syncSnapshotWithFailover(store, parsed.symbol);
-    }
+  const maxAge = params.quoteMaxAgeSec ?? 1800;
+  if (params.syncQuoteIfMissing && store.getCurrentMarket() === undefined &&
+      !freshRiskQuote(getRiskQuote(store, parsed.symbol), getAShareSessionState().shanghaiDate, maxAge)) {
+    await syncSnapshotWithFailover(store, parsed.symbol);
   }
 
   const asOfDate = getAShareSessionState().shanghaiDate;
   const entries = store.getLedgerEntries(portfolio.id);
-  const latestPrices = store.getLatestPricesMap();
+  const latestPrices = store.getPriceMarksAt(asOfDate, Date.now(), maxAge);
   const computed = computePortfolioState(entries, latestPrices, asOfDate);
   const policy = store.getPortfolioPolicy(portfolio.id);
   const killSwitch = store.getKillSwitchState();
 
-  const allOrders = store.listShadowOrders(portfolio.id, 200);
-  let openBuyReservedCash = 0;
-  let openSellReservedShares = 0;
-  for (const o of allOrders) {
-    if (o.status === 'SUBMITTED' || o.status === 'PARTIAL_FILLED' || o.status === 'UNKNOWN_PENDING') {
-      const rem = Math.max(0, o.orderedShares - o.filledShares);
-      if (o.side === 'BUY') {
-        openBuyReservedCash = roundCnyCents(openBuyReservedCash + rem * o.limitPriceCny);
-      } else if (o.side === 'SELL' && o.symbol === parsed.symbol) {
-        openSellReservedShares += rem;
-      }
-    }
-  }
+  const capacity = orderCapacity(store, portfolio.id, parsed.symbol, computed, policy.slippageBps);
 
-  const pos = computed.positions.find((p) => p.symbol === parsed.symbol);
-  const availableCashCny = Math.max(0, roundCnyCents(computed.cashCny - openBuyReservedCash));
-  const sellableShares = Math.max(0, (pos?.sellableShares ?? 0) - openSellReservedShares);
-  const totalPortfolioEquityCny = computed.totalEquityCny ?? computed.cashCny;
-  const existingPositionValueCny = pos?.marketValueCny ?? 0;
-
-  const latestTick = store.getReplayTicks(parsed.symbol, 1).at(-1);
+  const latestTick = getRiskQuote(store, parsed.symbol);
   const reasons: string[] = [];
+  if (compareStatement(store, portfolio.id, computed).status === 'MISMATCH') reasons.push('外部对账存在差异');
+  if (!inst) reasons.push('证券状态未核实，禁止报单');
+  if (computed.totalEquityCny === null) reasons.push('持仓报价缺失或过期，无法核实组合权益');
 
   if (portfolio.accountType !== 'SHADOW_SIM') {
     reasons.push(
@@ -187,9 +213,11 @@ export async function submitShadowOrder(
     !latestTick ||
     latestTick.lastPrice === null ||
     latestTick.prevClose === null ||
-    latestTick.prevClose <= 0
+    latestTick.prevClose <= 0 || !Number.isFinite(latestTick.prevClose)
   ) {
     reasons.push(`${parsed.symbol} 缺失真实最新行情快照或昨收价，系统禁止估算补全并硬性拒绝报单`);
+  } else if (!freshRiskQuote(latestTick, asOfDate, maxAge)) {
+    reasons.push('行情过期、来源无效或时点异常，拒绝影子报单');
   } else {
     const decision = evaluatePreTradeRisk({
       clientOrderId,
@@ -201,10 +229,9 @@ export async function submitShadowOrder(
       limitPrice: limitPriceCny,
       quantity,
       prevClose: latestTick.prevClose,
-      availableCashCny,
-      sellableShares,
-      totalPortfolioEquityCny,
-      existingPositionValueCny,
+      ...capacity,
+      minCashBufferPct: policy.minCashBufferPct,
+      slippageBps: policy.slippageBps,
       maxSinglePositionWeight: policy.maxSinglePositionWeightPct / 100,
       quoteReceivedAtIso: latestTick.receivedAt,
       nowIso: new Date().toISOString(),
@@ -540,7 +567,7 @@ export function toggleGlobalKillSwitch(
   const canceledOrderIds: string[] = [];
   if (params.active && params.cancelOpenOrders) {
     const now = new Date().toISOString();
-    const allOrders = store.listShadowOrders(undefined, 200);
+    const allOrders = store.listOpenShadowOrders();
     for (const order of allOrders) {
       if (
         order.status === 'SUBMITTED' ||

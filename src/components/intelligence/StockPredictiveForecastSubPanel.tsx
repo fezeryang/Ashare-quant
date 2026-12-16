@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import {CurrentQuote} from '../MarketFeedStatus';
 import {
   Activity,
   AlertTriangle,
@@ -19,6 +20,9 @@ import type {
   StockForecastHorizon,
   StockFullDiagnosisSnapshot,
 } from '../../domain/types';
+import {Scenarios,ArgumentChart} from './IntelligenceCharts';
+import {useReadingSize} from '../ReadingTools';
+import {PublicBrief} from '../PublicBrief';
 import { SafeMarkdownProse } from './SafeMarkdownProse';
 
 const HORIZON_OPTIONS: Array<{
@@ -26,8 +30,8 @@ const HORIZON_OPTIONS: Array<{
   label: string;
   hint: string;
 }> = [
-  { id: 'SHORT_1_5D', label: '1–5 日超短博弈', hint: '筹码承接、量价变盘与双环情绪共振' },
-  { id: 'SWING_5_20D', label: '5–20 日波段主升', hint: 'MA20/VWAP成本支撑、板块轮动与事件催化' },
+  { id: 'SHORT_1_5D', label: '1–5 日短期情景', hint: '筹码承接、量价变盘与双环情绪共振' },
+  { id: 'SWING_5_20D', label: '5–20 日波段情景', hint: 'MA20/VWAP成本支撑、板块轮动与事件催化' },
   { id: 'MEDIUM_20_60D', label: '20–60 日中线预期差', hint: 'Reverse DCF 隐含增速预期差与财报重估' },
 ];
 
@@ -35,7 +39,7 @@ const QUICK_PROMPTS: Array<{ label: string; prompt: string }> = [
   {
     label: '三情景走势与价位推演',
     prompt:
-      '请结合技术量价、VWAP 筹码成本、所属板块与 2026 双环大盘天气、Reverse DCF 估值及近期公告，推演未来三情景走势、概率分布、明确触发价位、失效止损位与仓位节奏。',
+      '请结合行情、行业、财报和公告，逐条核查新闻、政策和讨论样本。给出三种情景的条件、权重和反证，区分已经确认的公司影响与待验证的行业传导。',
   },
   {
     label: '筹码承接与变盘点预判',
@@ -45,12 +49,12 @@ const QUICK_PROMPTS: Array<{ label: string; prompt: string }> = [
   {
     label: '业绩预期差与估值重估',
     prompt:
-      '拆解现价 Reverse DCF 隐含增速与真实 PIT 财报现金流/盈利增速的预期差：当前是否被市场错杀低估，还是存在价值陷阱或估值透支？',
+      '结合所在行业和已披露财报，说明估值假设和可能推翻它的证据。金融企业核对净资产、盈利能力和资本约束。',
   },
   {
-    label: '反方做空逻辑与排雷',
+    label: '反方证据与风险',
     prompt:
-      '请以严格空头与独立风控视角，列出该股未来最可能导致大跌或 A 股 T+1 隔夜闷杀的 3 个致命风险点、板块补跌传导路径与无条件离场红线。',
+      '从反方角度核对业务传导、板块风险与隔夜风险。指出哪些数据变化会推翻基准情景。',
   },
 ];
 
@@ -73,6 +77,8 @@ function biasBadgeClass(bias: StockDeepSeekForecastRecord['predictionBias']): st
 }
 
 interface StockPredictiveForecastSubPanelProps {
+  requestedId?:string;
+  onSelect?:(id:string)=>void;
   symbol: string;
   deepseekConfigured: boolean;
   deepseekModel: string;
@@ -81,6 +87,7 @@ interface StockPredictiveForecastSubPanelProps {
 }
 
 export const StockPredictiveForecastSubPanel: React.FC<StockPredictiveForecastSubPanelProps> = ({
+  requestedId,onSelect,
   symbol,
   deepseekConfigured,
   deepseekModel,
@@ -91,10 +98,12 @@ export const StockPredictiveForecastSubPanel: React.FC<StockPredictiveForecastSu
   const [diagLoading, setDiagLoading] = useState(false);
 
   const [forecasts, setForecasts] = useState<StockDeepSeekForecastRecord[]>([]);
-  const [activeForecastId, setActiveForecastId] = useState<string | null>(null);
+  const [activeForecastId, setActiveForecastId] = useState<string | null>(requestedId??null);
+  const {style,tools}=useReadingSize();
+  const pending=React.useRef<AbortController | null>(null);
 
   const [horizon, setHorizon] = useState<StockForecastHorizon>('SHORT_1_5D');
-  const [selectedModel, setSelectedModel] = useState<string>(deepseekModel || 'deepseek-chat');
+  const [selectedModel, setSelectedModel] = useState<string>(deepseekModel || 'deepseek-flash');
   const [question, setQuestion] = useState<string>(QUICK_PROMPTS[0].prompt);
 
   const [running, setRunning] = useState(false);
@@ -111,36 +120,38 @@ export const StockPredictiveForecastSubPanel: React.FC<StockPredictiveForecastSu
   }, [deepseekModel]);
 
   const loadGroundTruthAndHistory = useCallback(async (sym: string, autoSync = false) => {
+    pending.current?.abort();
+    const task=pending.current=new AbortController();
+    const signal=task.signal;
     setDiagLoading(true);
     setErrorMsg(null);
-    try {
-      const [diagRes, histRes] = await Promise.all([
-        fetch(`/api/terminal/stock-diagnosis?symbol=${encodeURIComponent(sym)}${autoSync ? '&sync=1' : ''}`),
-        fetch(`/api/intelligence/stock-forecasts?symbol=${encodeURIComponent(sym)}&limit=10`),
-      ]);
-      if (diagRes.ok) {
-        const dJson = (await diagRes.json()) as { diagnosis?: StockFullDiagnosisSnapshot };
-        if (dJson.diagnosis) setDiagnosis(dJson.diagnosis);
-      }
-      if (histRes.ok) {
-        const hJson = (await histRes.json()) as { forecasts?: StockDeepSeekForecastRecord[] };
-        const list = hJson.forecasts ?? [];
+    const results=await Promise.allSettled([
+      fetch(`/api/terminal/stock-diagnosis?symbol=${encodeURIComponent(sym)}${autoSync ? '&sync=1' : ''}`,{signal}).then(async res=>{
+        const data=await res.json();
+        if(!res.ok||data.diagnosis?.symbol!==sym)throw Error('行情与指标读取失败');
+        if(!signal.aborted)setDiagnosis(data.diagnosis);
+      }),
+      fetch(`/api/intelligence/stock-forecasts?symbol=${encodeURIComponent(sym)}&limit=25`+(requestedId?'&include='+encodeURIComponent(requestedId):''),{signal}).then(async res=>{
+        const data=await res.json();
+        if(!res.ok||!Array.isArray(data.forecasts))throw Error('推演档案读取失败');
+        if(signal.aborted)return;
+        const list=(data.forecasts as StockDeepSeekForecastRecord[]).filter(f=>f.symbol===sym);
         setForecasts(list);
-        setActiveForecastId(list[0]?.forecastId ?? null);
-      }
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '加载个股前瞻底盘失败');
-    } finally {
-      setDiagLoading(false);
-    }
-  }, []);
+        setActiveForecastId(prev=>requestedId??(list.some(f=>f.forecastId===prev)?prev:list[0]?.forecastId??null));
+      })
+    ]);
+    if(signal.aborted)return;
+    if(results.some(x=>x.status==='rejected'))setErrorMsg(results.flatMap((x,i)=>x.status==='rejected'?[i?'未能更新推演档案':'未能更新行情与指标']:[]).join(' · ')+'。已有数据仅供回看。');
+    setDiagLoading(false);
+  }, [requestedId]);
 
   useEffect(() => {
     void loadGroundTruthAndHistory(symbol, false);
+    return ()=>pending.current?.abort();
   }, [symbol, loadGroundTruthAndHistory]);
 
   const activeForecast =
-    forecasts.find((f) => f.forecastId === activeForecastId) ?? forecasts[0] ?? null;
+    forecasts.find((f) => f.forecastId === activeForecastId) ?? (!requestedId?forecasts[0]:null);
 
   const handleRunStreamForecast = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -206,7 +217,7 @@ export const StockPredictiveForecastSubPanel: React.FC<StockPredictiveForecastSu
             const fc = payload.forecast as StockDeepSeekForecastRecord | undefined;
             if (fc) {
               setForecasts((prev) => [fc, ...prev.filter((x) => x.forecastId !== fc.forecastId)]);
-              setActiveForecastId(fc.forecastId);
+              setActiveForecastId(fc.forecastId);onSelect?.(fc.forecastId);
               setNoticeMsg(`已完成 ${fc.secName} (${fc.symbol}) 的 ${fc.horizonLabel} 360° 前瞻推演并落盘。`);
             }
           } else if (eventName === 'error') {
@@ -251,25 +262,28 @@ export const StockPredictiveForecastSubPanel: React.FC<StockPredictiveForecastSu
   };
 
   return (
-    <div className="space-y-5">
+    <div className="ix-forecasts" style={style}>
+      <CurrentQuote symbol={symbol}/>
+      <details className="ix-current">
+        <summary>行情与财报快照　{diagnosis?.asOfDate??(diagLoading?'读取中':'暂无资料')}</summary>
       {/* 1. Compact 360° Ground-Truth Chassis Fed Into DeepSeek */}
       <section className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-col gap-3 border-b border-slate-100 pb-3 dark:border-slate-800 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
               <Compass className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" aria-hidden="true" />
-              <span>DeepSeek 前置 360° 实盘事实底盘（所见即所喂，杜绝脱离盘面的事后公告复述）</span>
+              <span>个股情景 · 行情与财报基准</span>
             </div>
             <h2 className="mt-1 text-sm font-semibold text-slate-900 dark:text-slate-100">
               {diagnosis ? `${diagnosis.secName} (${diagnosis.symbol})` : symbol}{' '}
               {diagnosis?.currentPrice !== null && diagnosis?.currentPrice !== undefined && (
                 <span className="ml-2 font-mono text-sm font-semibold tabular-nums text-slate-800 dark:text-slate-200">
-                  ¥{diagnosis.currentPrice.toFixed(2)}
+                  基准收盘 ¥{diagnosis.currentPrice.toFixed(2)}
                 </span>
               )}
               {diagnosis?.compositeScore !== null && diagnosis?.compositeScore !== undefined && (
                 <span className="ml-2 font-mono text-xs font-medium text-sky-700 dark:text-sky-400">
-                  五维底盘分 {diagnosis.compositeScore}/100 · {diagnosis.overallRegimeLabel}
+                  五维评分 {diagnosis.compositeScore}/100 · {diagnosis.overallRegimeLabel}
                 </span>
               )}
             </h2>
@@ -283,7 +297,7 @@ export const StockPredictiveForecastSubPanel: React.FC<StockPredictiveForecastSu
                 className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800"
               >
                 <Activity className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>打开 K 线与全维前瞻舱</span>
+                <span>查看 K 线</span>
               </button>
             )}
             <button
@@ -293,7 +307,7 @@ export const StockPredictiveForecastSubPanel: React.FC<StockPredictiveForecastSu
               className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${diagLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
-              <span>补齐最新日K与底盘</span>
+              <span>更新日线与指标</span>
             </button>
           </div>
         </div>
@@ -330,7 +344,7 @@ export const StockPredictiveForecastSubPanel: React.FC<StockPredictiveForecastSu
               </div>
             </div>
             <div className="rounded border border-slate-200 bg-slate-50/60 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">确定性 1–5D 走廊</div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">1–5 日波动参考</div>
               <div className="mt-0.5 font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                 {diagnosis.predictiveScenarios.length > 0
                   ? `¥${diagnosis.predictiveScenarios[2]?.targetPriceLow.toFixed(2) ?? '--'} ~ ¥${diagnosis.predictiveScenarios[0]?.targetPriceHigh.toFixed(2) ?? '--'}`
@@ -345,7 +359,10 @@ export const StockPredictiveForecastSubPanel: React.FC<StockPredictiveForecastSu
         )}
       </section>
 
-      {/* 2. DeepSeek 360° Forecast Command Console */}
+      {diagnosis?.symbol===symbol&&<PublicBrief data={diagnosis.publicBrief}/>}
+      </details>
+      <details className="ix-form" key={forecasts.length?'history':'initial'} open={!forecasts.length||running}>
+        <summary>{running?'推演中':'新建情景推演'} · 选择周期、模型与核查问题</summary>
       <form
         onSubmit={handleRunStreamForecast}
         className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
@@ -353,10 +370,10 @@ export const StockPredictiveForecastSubPanel: React.FC<StockPredictiveForecastSu
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div>
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              DeepSeek 个股 360° 多情景前瞻推演工作台
+              设置推演条件
             </h3>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              同时融合技术量价、VWAP 筹码、2026 大盘双环天气、Reverse DCF 预期差与隔离公告，输出三情景概率矩阵与反方排雷
+              按启动时的行情、财报、公告与公开情报重新生成。此操作会消耗模型额度。
             </p>
           </div>
 
@@ -369,7 +386,7 @@ export const StockPredictiveForecastSubPanel: React.FC<StockPredictiveForecastSu
             >
               {(availableModels.length > 0
                 ? availableModels
-                : ['deepseek-chat', 'deepseek-reasoner']
+                : ['deepseek-flash', 'deepseek-v4-pro']
               ).map((m) => (
                 <option key={m} value={m}>
                   {m}
@@ -387,7 +404,7 @@ export const StockPredictiveForecastSubPanel: React.FC<StockPredictiveForecastSu
               ) : (
                 <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
               )}
-              <span>{running ? 'DeepSeek 推演中...' : '启动 360° 前瞻推演'}</span>
+              <span>{running ? 'DeepSeek 推演中...' : '生成情景'}</span>
             </button>
           </div>
         </div>
@@ -482,6 +499,7 @@ export const StockPredictiveForecastSubPanel: React.FC<StockPredictiveForecastSu
           </div>
         )}
       </form>
+      </details>
 
       {errorMsg && (
         <div className="flex items-start gap-2 rounded-lg border border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
@@ -504,7 +522,7 @@ export const StockPredictiveForecastSubPanel: React.FC<StockPredictiveForecastSu
 
       {/* 3. Active Persisted 360° Forecast Result */}
       {activeForecast ? (
-        <section className="space-y-4 rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+        <section className="ix-result space-y-4">
           <div className="flex flex-col gap-3 border-b border-slate-100 pb-4 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
@@ -524,7 +542,8 @@ export const StockPredictiveForecastSubPanel: React.FC<StockPredictiveForecastSu
               </div>
               <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-500 dark:text-slate-400">
                 <Clock className="h-3 w-3" aria-hidden="true" />
-                <span>{activeForecast.createdAt.slice(0, 19).replace('T', ' ')}</span>
+                <span>{new Date(activeForecast.createdAt).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})} 上海</span>
+                <span aria-label="推演档案编号">{activeForecast.forecastId}</span>
                 <span>· 模型 {activeForecast.modelUsed ?? 'deepseek'}</span>
                 {activeForecast.tokenUsage && (
                   <span>· Tokens {activeForecast.tokenUsage.totalTokens.toLocaleString()}</span>
@@ -533,16 +552,17 @@ export const StockPredictiveForecastSubPanel: React.FC<StockPredictiveForecastSu
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {tools}
               {forecasts.length > 1 && (
                 <select
                   aria-label="切换历史个股前瞻记录"
                   value={activeForecast.forecastId}
-                  onChange={(e) => setActiveForecastId(e.target.value)}
+                  onChange={(e) => {setActiveForecastId(e.target.value);onSelect?.(e.target.value)}}
                   className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
                 >
                   {forecasts.map((fc) => (
                     <option key={fc.forecastId} value={fc.forecastId}>
-                      {fc.createdAt.slice(5, 16).replace('T', ' ')} · {fc.horizonLabel} · {fc.predictionBias}
+                      {new Date(fc.createdAt).toLocaleString('sv-SE',{timeZone:'Asia/Shanghai'}).slice(5)}  · {fc.horizonLabel} · {fc.predictionBias}
                     </option>
                   ))}
                 </select>
@@ -561,78 +581,24 @@ export const StockPredictiveForecastSubPanel: React.FC<StockPredictiveForecastSu
                   className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800"
                 >
                   <BookmarkPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{promoting ? '沉淀中...' : '沉淀至量化机会假设'}</span>
+                  <span>{promoting ? '沉淀中...' : '保存为研究假设'}</span>
                 </button>
               )}
             </div>
           </div>
 
           {/* Core Verdict */}
-          <div className="rounded-md border border-slate-200 bg-slate-50/70 p-3.5 text-xs leading-relaxed text-slate-800 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-200">
-            <span className="font-semibold text-slate-900 dark:text-slate-100">前瞻总判定：</span>
+          <div className="ix-verdict">
+            <span className="font-semibold text-slate-900 dark:text-slate-100">模型判断　</span>
             {activeForecast.overallVerdict}
           </div>
 
-          {/* 3-Scenario Probability & Tactical Matrix */}
-          <div>
-            <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
-              <Target className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" aria-hidden="true" />
-              <span>三情景概率分布与价位战术矩阵</span>
-            </div>
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-              {activeForecast.scenarioMatrix.map((sc, idx) => {
-                const borderTone =
-                  sc.scenarioType === 'BULL'
-                    ? 'border-rose-200 bg-rose-50/40 dark:border-rose-900/50 dark:bg-rose-950/20'
-                    : sc.scenarioType === 'BEAR'
-                      ? 'border-emerald-200 bg-emerald-50/40 dark:border-emerald-900/50 dark:bg-emerald-950/20'
-                      : 'border-sky-200 bg-sky-50/40 dark:border-sky-900/50 dark:bg-sky-950/20';
-                const barTone =
-                  sc.scenarioType === 'BULL'
-                    ? 'bg-rose-600 dark:bg-rose-500'
-                    : sc.scenarioType === 'BEAR'
-                      ? 'bg-emerald-600 dark:bg-emerald-500'
-                      : 'bg-sky-600 dark:bg-sky-500';
-                return (
-                  <div key={`${sc.scenarioType}-${idx}`} className={`rounded-md border p-3.5 text-xs ${borderTone}`}>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-slate-900 dark:text-slate-100">
-                        {sc.title}
-                      </span>
-                      <span className="font-mono text-sm font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                        {sc.probabilityPct}%
-                      </span>
-                    </div>
-                    <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
-                      <div className={`h-full rounded-full ${barTone}`} style={{ width: `${sc.probabilityPct}%` }} />
-                    </div>
-                    <div className="mt-2 font-mono text-xs font-semibold text-slate-900 dark:text-slate-100">
-                      目标区间：{sc.targetPriceRange}
-                    </div>
-                    <div className="mt-2 space-y-1 text-[11px] leading-snug text-slate-700 dark:text-slate-300">
-                      <div>
-                        <span className="font-semibold">触发信号：</span>
-                        {sc.triggerCondition}
-                      </div>
-                      <div>
-                        <span className="font-semibold">失效边界：</span>
-                        {sc.invalidationCondition}
-                      </div>
-                      <div>
-                        <span className="font-semibold">战术预案：</span>
-                        {sc.tacticalPlan}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
+          <Scenarios key={activeForecast.forecastId} record={activeForecast}/>
+          {activeForecast.requestHash&&<details className="text-xs"><summary>核对请求版本</summary>{activeForecast.promptVersion} · SHA-256 {activeForecast.requestHash}</details>}
           {/* 4 Pillar Synthesis Cards */}
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             <div className="rounded-md border border-slate-200 p-3.5 text-xs dark:border-slate-800">
-              <div className="font-semibold text-slate-900 dark:text-slate-100">领先一步核心论点</div>
+              <div className="font-semibold text-slate-900 dark:text-slate-100">核心假设</div>
               <p className="mt-1.5 leading-relaxed text-slate-600 dark:text-slate-300">
                 {activeForecast.leadEdgeThesis}
               </p>
@@ -644,13 +610,13 @@ export const StockPredictiveForecastSubPanel: React.FC<StockPredictiveForecastSu
               </p>
             </div>
             <div className="rounded-md border border-slate-200 p-3.5 text-xs dark:border-slate-800">
-              <div className="font-semibold text-slate-900 dark:text-slate-100">板块与 2026 双环天气匹配</div>
+              <div className="font-semibold text-slate-900 dark:text-slate-100">行业与市场环境</div>
               <p className="mt-1.5 leading-relaxed text-slate-600 dark:text-slate-300">
                 {activeForecast.sectorAndDualFeedbackFit}
               </p>
             </div>
             <div className="rounded-md border border-slate-200 p-3.5 text-xs dark:border-slate-800">
-              <div className="font-semibold text-slate-900 dark:text-slate-100">估值与 Reverse DCF 预期差</div>
+              <div className="font-semibold text-slate-900 dark:text-slate-100">估值依据与局限</div>
               <p className="mt-1.5 leading-relaxed text-slate-600 dark:text-slate-300">
                 {activeForecast.valuationAndExpectationGap}
               </p>
@@ -661,7 +627,7 @@ export const StockPredictiveForecastSubPanel: React.FC<StockPredictiveForecastSu
           <div className="rounded-md border border-amber-300/80 bg-amber-50/50 p-3.5 text-xs dark:border-amber-900/60 dark:bg-amber-950/20">
             <div className="flex items-center gap-1.5 font-semibold text-amber-900 dark:text-amber-300">
               <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>独立反方泼冷水与防接盘排雷</span>
+              <span>反向证据与主要风险</span>
             </div>
             <ul className="mt-1.5 list-disc space-y-1 pl-4 text-[11px] leading-relaxed text-amber-950/90 dark:text-amber-200/90">
               {activeForecast.contrarianTraps.map((trap, i) => (
@@ -684,46 +650,13 @@ export const StockPredictiveForecastSubPanel: React.FC<StockPredictiveForecastSu
             </div>
           </details>
 
-          {/* Collapsible Epistemic 6-Layer Audit */}
-          {activeForecast.epistemicBreakdown && (
-            <details className="group rounded-md border border-slate-200 dark:border-slate-800">
-              <summary className="flex cursor-pointer list-none items-center justify-between px-4 py-2.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
-                <span>展开 6 层认识论证据边界（事实 / 计算 / 假设 / 推断 / 未知 / 证伪）</span>
-                <ChevronDown
-                  className="h-4 w-4 text-slate-400 transition-transform group-open:rotate-180"
-                  aria-hidden="true"
-                />
-              </summary>
-              <div className="grid grid-cols-1 gap-3 border-t border-slate-100 p-4 text-[11px] dark:border-slate-800 md:grid-cols-2 lg:grid-cols-3">
-                {[
-                  { label: '已验证事实 (Facts)', items: activeForecast.epistemicBreakdown.facts },
-                  { label: '确定性计算 (Calculations)', items: activeForecast.epistemicBreakdown.calculations },
-                  { label: '推演前提假设 (Assumptions)', items: activeForecast.epistemicBreakdown.assumptions },
-                  { label: '前瞻推断 (Inferences)', items: activeForecast.epistemicBreakdown.inferences },
-                  { label: '数据缺口与未知 (Unknowns)', items: activeForecast.epistemicBreakdown.unknowns },
-                  {
-                    label: '明确证伪条件 (Invalidation)',
-                    items: activeForecast.epistemicBreakdown.invalidationConditions,
-                  },
-                ].map((sec) => (
-                  <div key={sec.label} className="rounded border border-slate-200/80 p-2.5 dark:border-slate-800">
-                    <div className="font-semibold text-slate-800 dark:text-slate-200">{sec.label}</div>
-                    <ul className="mt-1 list-disc space-y-0.5 pl-4 text-slate-600 dark:text-slate-400">
-                      {sec.items.length > 0 ? (
-                        sec.items.map((it, idx) => <li key={idx}>{it}</li>)
-                      ) : (
-                        <li>—</li>
-                      )}
-                    </ul>
-                  </div>
-                ))}
-              </div>
-            </details>
-          )}
+          {activeForecast.epistemicBreakdown&&<ArgumentChart key={activeForecast.forecastId+'facts'} data={activeForecast.epistemicBreakdown}/>}
         </section>
       ) : (
         <section className="rounded-lg border border-dashed border-slate-300 bg-white px-5 py-8 text-center text-xs text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400">
-          尚未针对 <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">{symbol}</span> 生成 360° 前瞻推演记录。选择上方周期与推演视角后，点击「启动 360° 前瞻推演」即可实时流式生成并自动落盘。
+          {diagLoading?'正在读取推演档案…':errorMsg?'暂时无法确认推演档案。':requestedId?'指定推演与证券不匹配或已不可用。':symbol+' 暂无推演记录。'}
+          {!diagLoading&&!activeForecast&&forecasts[0]&&<button onClick={()=>onSelect?.(forecasts[0].forecastId)}>查看最新推演</button>}
+          {errorMsg&&<button disabled={diagLoading} onClick={()=>void loadGroundTruthAndHistory(symbol)}>重试</button>}
         </section>
       )}
     </div>

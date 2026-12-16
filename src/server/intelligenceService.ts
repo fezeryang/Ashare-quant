@@ -1,3 +1,4 @@
+import {localScope} from './researchEvidence.ts';
 import crypto from 'node:crypto';
 import { extractText, getDocumentProxy } from 'unpdf';
 import { getAShareSessionState } from '../core/calendar.ts';
@@ -17,10 +18,12 @@ import type { InvestmentStore } from './storage.ts';
 
 const MAX_PDF_BYTES = 15 * 1024 * 1024; // 15 MB safety cap
 
-export function buildHoldingsMatchMap(store: InvestmentStore): {
+export function buildHoldingsMatchMap(store: InvestmentStore, portfolioId?:string|null): {
   watchlistSet: Set<string>;
   holdingsBySymbol: Map<string, { portfolioIds: string[]; totalSharesHeld: number }>;
 } {
+  const id=localScope(store,portfolioId);
+  if(!id)return {watchlistSet:new Set<string>(),holdingsBySymbol:new Map<string,{portfolioIds:string[];totalSharesHeld:number}>()};
   const instruments = store.listInstruments();
   const watchlistSet = new Set(instruments.filter((i) => i.inWatchlist).map((i) => i.symbol));
 
@@ -28,7 +31,7 @@ export function buildHoldingsMatchMap(store: InvestmentStore): {
   const latestPrices = store.getLatestPricesMap();
   const holdingsBySymbol = new Map<string, { portfolioIds: string[]; totalSharesHeld: number }>();
 
-  for (const portfolio of store.listPortfolios()) {
+  for (const portfolio of store.listPortfolios().filter(p=>p.id===id)) {
     const entries = store.getLedgerEntries(portfolio.id);
     if (entries.length === 0) continue;
     try {
@@ -54,8 +57,10 @@ export function buildHoldingsMatchMap(store: InvestmentStore): {
 export function attachHoldingsMatch(
   events: readonly IntelligenceEvent[],
   store: InvestmentStore,
+  portfolioId?:string|null,
 ): IntelligenceEvent[] {
-  const { watchlistSet, holdingsBySymbol } = buildHoldingsMatchMap(store);
+  if(portfolioId==null)return events.map(({holdingsMatch,...event})=>event);
+  const { watchlistSet, holdingsBySymbol } = buildHoldingsMatchMap(store,portfolioId);
   return events.map((evt) => {
     const hold = holdingsBySymbol.get(evt.symbol);
     return {
@@ -77,6 +82,7 @@ export function attachHoldingsMatch(
 export async function ingestCninfoAnnouncementPdf(
   store: InvestmentStore,
   announcementId: string,
+  options: { signal?: AbortSignal; onSource?: (data: Buffer, received: string) => void } = {},
 ): Promise<{
   document: AnnouncementDocument;
   chunks: DocumentChunk[];
@@ -89,13 +95,17 @@ export async function ingestCninfoAnnouncementPdf(
   }
 
   const safeUrl = validateSafeCninfoPdfUrl(meta.adjunctUrl);
+  if (safeUrl.protocol !== 'https:' || safeUrl.port || safeUrl.username || safeUrl.password) {
+    throw new Error('仅支持巨潮官方 HTTPS 公告');
+  }
   const start = Date.now();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 12000);
 
   try {
     const res = await fetch(safeUrl.toString(), {
-      signal: controller.signal,
+      signal: options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal,
+      redirect: 'error',
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) InvestmentOS/0.3',
         Referer: 'https://www.cninfo.com.cn/',
@@ -105,18 +115,35 @@ export async function ingestCninfoAnnouncementPdf(
       throw new Error(`巨潮 PDF 下载失败: HTTP ${res.status}`);
     }
 
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length > MAX_PDF_BYTES) {
-      throw new Error(`PDF 体积 (${buf.length} bytes) 超过安全上限 ${MAX_PDF_BYTES}`);
+    if (!res.body || Number(res.headers.get('content-length')) > MAX_PDF_BYTES) {
+      controller.abort();
+      throw new Error('PDF 无正文或超过 15 MB 安全上限');
     }
+    const reader = res.body.getReader();
+    const parts: Uint8Array[] = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > MAX_PDF_BYTES) {
+        await reader.cancel();
+        throw new Error('PDF 超过 15 MB 安全上限');
+      }
+      parts.push(value);
+    }
+    const buf = Buffer.concat(parts);
     const header = buf.subarray(0, 5).toString('ascii');
     if (header !== '%PDF-') {
       throw new Error(`响应非有效 PDF 文件头 (${header || 'EMPTY'})`);
     }
 
+    options.signal?.throwIfAborted();
+    options.onSource?.(buf, new Date().toISOString());
     const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
     const pdf = await getDocumentProxy(new Uint8Array(buf));
     const extracted = await extractText(pdf, { mergePages: false });
+    options.signal?.throwIfAborted();
     const pagesText = Array.isArray(extracted.text)
       ? extracted.text
       : [String(extracted.text ?? '')];
@@ -129,7 +156,9 @@ export async function ingestCninfoAnnouncementPdf(
     );
 
     const fullText = chunks.map((c) => c.text).join('\n');
+    if (!fullText.trim()) throw new Error('PDF 未提取到可核验文本，需人工核对或 OCR');
     const injCheck = detectPromptInjection(fullText);
+    if(injCheck.matchedSignals.length)throw Error('发现可疑文本指令，已隔离本次证据');
 
     const doc: AnnouncementDocument = {
       announcementId: meta.announcementId,
@@ -174,6 +203,7 @@ export async function ingestCninfoAnnouncementPdf(
       injectionWarnings: injCheck.matchedSignals,
     };
   } catch (err) {
+    options.signal?.throwIfAborted();
     const message = err instanceof Error ? err.message : 'PDF 下载或解析失败';
     const failedDoc: AnnouncementDocument = {
       announcementId: meta.announcementId,
@@ -189,7 +219,9 @@ export async function ingestCninfoAnnouncementPdf(
       errorMessage: message,
       ingestedAt: new Date().toISOString(),
     };
-    store.saveAnnouncementDocument(failedDoc, []);
+    if (store.getAnnouncementDocumentBundle(announcementId).document?.status !== 'INGESTED') {
+      store.saveAnnouncementDocument(failedDoc, []);
+    }
     store.recordQualityEvent(
       'cninfo-pdf-ingest',
       meta.symbol,

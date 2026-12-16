@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -32,6 +32,7 @@ import type {
   QuantLiveScreenerReport,
   ReverseDcfInsight,
 } from '../domain/types';
+import {CurrentQuote,quoteStamp,useAfterClose} from './MarketFeedStatus';
 import { StockSearchBar } from './StockSearchBar';
 import { QuantLiveScreenerSubPanel } from './quant/QuantLiveScreenerSubPanel';
 
@@ -48,11 +49,13 @@ interface DcfApiResponse {
   symbol: string;
   secName: string;
   basisReportName: string;
+  priceAsOf: string|null;
   basisDisclosedDate: string;
   assumptions: DcfAssumptionInput;
   valuation: DcfValuationResult;
   reverseDcf?: ReverseDcfInsight;
   latestStatement: FinancialStatementRecord;
+  notes?: string[];
 }
 
 const QUICK_SYMBOLS = [
@@ -91,6 +94,7 @@ function fmtPlainPct(val: number | null, decimals = 2): string {
 interface QuantValuationPanelProps {
   requestedSymbol?: string;
   requestNonce?: number;
+  onSelection?: (symbol:string)=>void;
   onNavigateToTerminal?: (symbol: string) => void;
   onNavigateToIntelligence?: (symbol: string) => void;
   onNavigateToMarketSector?: () => void;
@@ -99,6 +103,7 @@ interface QuantValuationPanelProps {
 export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
   requestedSymbol,
   requestNonce = 0,
+  onSelection,
   onNavigateToTerminal,
   onNavigateToIntelligence,
   onNavigateToMarketSector,
@@ -169,7 +174,7 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
     '000001.SZ',
   ]);
   const [optCashPct, setOptCashPct] = useState('10');
-  const [optMaxCapPct, setOptMaxCapPct] = useState('35');
+  const [optMaxCapPct, setOptMaxCapPct] = useState('25');
   const [optSyncBars, setOptSyncBars] = useState(false);
   const [optLoading, setOptLoading] = useState(false);
   const [optError, setOptError] = useState<string | null>(null);
@@ -189,12 +194,15 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
     setWaccPct(res.assumptions.waccPct.toFixed(1));
     setTermGrowthPct(res.assumptions.terminalGrowthPct.toFixed(1));
     setProjYears(String(res.assumptions.projectionYears));
-    setOverridePrice(
-      res.assumptions.currentPriceCny !== null ? res.assumptions.currentPriceCny.toFixed(2) : '',
-    );
+    // A server mark is only the price at calculation. Recalculate with a fresh mark unless explicitly overridden.
+    setOverridePrice('');
   };
 
+  const valuationRequest = useRef(0);
   const loadLocalFinancialsAndDcf = useCallback(async (sym: string, asOf?: string) => {
+    const request = ++valuationRequest.current;
+    setDcfResult(null);
+    setStatements([]);
     setValLoading(true);
     setValError(null);
     try {
@@ -203,6 +211,7 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
       const finJson = (await finRes.json()) as { statements?: FinancialStatementRecord[]; error?: string };
       if (!finRes.ok) throw new Error(finJson.error || '读取本地财务三表失败');
       const stmts = finJson.statements ?? [];
+      if (request !== valuationRequest.current) return;
       setStatements(stmts);
 
       if (stmts.length > 0) {
@@ -212,6 +221,7 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
           body: JSON.stringify({ symbol: sym, pitAsOfDate: asOf || undefined }),
         });
         const dcfJson = (await dcfResp.json()) as DcfApiResponse & { error?: string };
+        if (request !== valuationRequest.current) return;
         if (!dcfResp.ok) throw new Error(dcfJson.error || 'DCF 估值失败');
         setDcfResult(dcfJson);
         hydrateDcfForm(dcfJson);
@@ -219,13 +229,15 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
         setDcfResult(null);
       }
     } catch (err) {
+      if (request !== valuationRequest.current) return;
       setValError(err instanceof Error ? err.message : '加载财务与估值失败');
     } finally {
-      setValLoading(false);
+      if (request === valuationRequest.current) setValLoading(false);
     }
   }, []);
 
   const handleSyncFinancials = async () => {
+    const request=++valuationRequest.current;
     setValLoading(true);
     setValError(null);
     try {
@@ -235,10 +247,12 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
         body: JSON.stringify({ symbol: valSymbol }),
       });
       const syncJson = (await syncRes.json()) as { statements?: FinancialStatementRecord[]; error?: string };
+      if (request!==valuationRequest.current)return;
       if (!syncRes.ok) throw new Error(syncJson.error || '同步东方财富三表失败');
 
       await loadLocalFinancialsAndDcf(valSymbol, pitAsOfDate || undefined);
     } catch (err) {
+      if (request!==valuationRequest.current)return;
       setValError(err instanceof Error ? err.message : '同步财务三表失败');
       setValLoading(false);
     }
@@ -246,6 +260,7 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
 
   const handleRecalculateDcf = async (e: React.FormEvent) => {
     e.preventDefault();
+    const request = ++valuationRequest.current;
     setValLoading(true);
     setValError(null);
     try {
@@ -268,12 +283,14 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
         }),
       });
       const json = (await resp.json()) as DcfApiResponse & { error?: string };
+      if (request !== valuationRequest.current) return;
       if (!resp.ok) throw new Error(json.error || 'DCF 计算失败');
       setDcfResult(json);
     } catch (err) {
+      if (request !== valuationRequest.current) return;
       setValError(err instanceof Error ? err.message : 'DCF 计算失败');
     } finally {
-      setValLoading(false);
+      if (request === valuationRequest.current) setValLoading(false);
     }
   };
 
@@ -317,27 +334,33 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
       const qs = mode ? `?mode=${encodeURIComponent(mode)}` : '';
       const res = await fetch(`/api/quant/live-screener${qs}`);
       const json = (await res.json()) as { report?: QuantLiveScreenerReport; error?: string };
-      if (!res.ok || !json.report) throw new Error(json.error || '实盘量化动态选股加载失败');
+      if (!res.ok || !json.report) throw new Error(json.error || '研究量化动态选股加载失败');
       setScreenerReport(json.report);
     } catch (err) {
-      setScreenerError(err instanceof Error ? err.message : '实盘量化动态选股加载失败');
+      setScreenerError(err instanceof Error ? err.message : '研究量化动态选股加载失败');
     } finally {
       setScreenerLoading(false);
     }
   }, []);
 
+  useAfterClose(screenerReport?.tradeDate,screenerLoading||subTab!=='screener',()=>void loadLiveScreener(screenerMode));
   useEffect(() => {
     loadFactorMetaAndTheses();
-    loadLocalFinancialsAndDcf(requestedSymbol || '600519.SH');
     void loadLiveScreener(null);
-  }, [loadFactorMetaAndTheses, loadLocalFinancialsAndDcf, loadLiveScreener, requestedSymbol]);
+  }, [loadFactorMetaAndTheses, loadLiveScreener]);
+
+  useEffect(()=>{
+    if(subTab!=='valuation')return;
+    void loadLocalFinancialsAndDcf(valSymbol,pitAsOfDate||undefined);
+    return ()=>{valuationRequest.current++};
+  },[subTab,valSymbol,pitAsOfDate,loadLocalFinancialsAndDcf]);
 
   useEffect(() => {
-    if (requestNonce > 0 && requestedSymbol) {
-      setSubTab('valuation');
+    if (requestedSymbol) {
+      if(requestNonce>0)setSubTab('valuation');
       setValSymbol(requestedSymbol);
       setNewThesisSymbol(requestedSymbol);
-      void loadLocalFinancialsAndDcf(requestedSymbol, pitAsOfDate || undefined);
+
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [requestNonce, requestedSymbol]);
@@ -353,9 +376,9 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
     if (factorId) setSelectedFactor(factorId);
     setTopK(String(Math.max(1, Math.min(3, Math.floor(clean.length / 2)))));
     setBacktestNotice(
-      `已从「${poolLabel ?? '实盘选股池'}」导入 ${clean.length} 只标的${
+      `已从「${poolLabel ?? '研究选股池'}」导入 ${clean.length} 只标的${
         factorId ? `并匹配因子 ${factorId}` : ''
-      }；点击「运行 PIT 因子回测」即可自动补齐日线并完成无泄漏回测。`,
+      }。请复核因子、样本和费用设置。`,
     );
     setBacktestError(null);
     setSubTab('quant');
@@ -374,7 +397,7 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
       setOptMaxCapPct(String(Math.max(15, screenerReport.singleStockCapPct)));
     }
     setOptNotice(
-      `已从「${poolLabel ?? '实盘选股池'}」导入 ${clean.length} 只标的${
+      `已从「${poolLabel ?? '研究选股池'}」导入 ${clean.length} 只标的${
         applyRegimeCaps && screenerReport
           ? `，并自动套用今日 2026 双环风控约束（现金缓冲 ${screenerReport.recommendedCashFloorPct}% / 单票上限 ${Math.max(15, screenerReport.singleStockCapPct)}%）`
           : ''
@@ -386,10 +409,10 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
   };
 
   const handleOpenValuationForSymbol = (symbol: string) => {
-    setValSymbol(symbol);
+    setValSymbol(symbol); onSelection?.(symbol);
     setNewThesisSymbol(symbol);
     setSubTab('valuation');
-    void loadLocalFinancialsAndDcf(symbol, pitAsOfDate || undefined);
+
   };
 
   const handleRunMultiModelOpt = async () => {
@@ -444,7 +467,7 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
       const json = (await res.json()) as { error?: string };
       if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
       setOptNotice(
-        `已将 ${model.method} 最优目标权重导入 ${optPortfolioId} 的组合投资政策（只读计划模式，未产生委托）。`,
+        `已更新 ${optPortfolioId} 的 ${model.method} 目标权重，组合风险限额保持不变。未产生委托。`,
       );
     } catch (err) {
       setOptError(err instanceof Error ? err.message : '导入研究政策权重失败');
@@ -461,22 +484,19 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
     setOptError(null);
     setOptNotice(null);
     try {
-      const hasChampion = modelExperiments.some(
-        (m) => m.modelType === 'OPTIMIZER' && m.role === 'CHAMPION',
-      );
       const res = await fetch('/api/m7/models', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           modelName: `${model.method}_${optReport.symbols.length}Asset_${new Date().toISOString().slice(11, 19).replace(/:/g, '')}`,
           modelType: 'OPTIMIZER',
-          role: hasChampion ? 'CHALLENGER' : 'CHAMPION',
+          role: 'CHALLENGER',
           parametersSummary: `cash=${optReport.cashBufferPct}%, cap=${optReport.maxSingleWeightPct}%, days=${optReport.alignedDays}`,
           annualReturnPct: model.annualReturnPct,
           sharpeRatio: model.sharpeRatio,
           maxDrawdownPct: model.maxDrawdownPct,
           cvar95DailyPct: model.cvar95DailyPct,
-          pitVerified: true,
+          pitVerified: false,
           notes: `基于 ${optReport.dateRangeStart}..${optReport.dateRangeEnd} 对齐历史样本计算`,
         }),
       });
@@ -548,22 +568,19 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
     setBacktestError(null);
     setBacktestNotice(null);
     try {
-      const hasFactorChampion = modelExperiments.some(
-        (m) => m.modelType === 'FACTOR' && m.role === 'CHAMPION',
-      );
       const res = await fetch('/api/m7/models', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           modelName: `${backtestResult.factorId}_${backtestResult.universeSize}S_${new Date().toISOString().slice(11, 19).replace(/:/g, '')}`,
           modelType: 'FACTOR',
-          role: hasFactorChampion ? 'CHALLENGER' : 'CHAMPION',
+          role: 'CHALLENGER',
           parametersSummary: `rebal=${rebalanceDays}d, topK=${topK}, slip=${slippageBps}bps, RankIC=${backtestResult.rankIcMean.toFixed(3)}`,
           annualReturnPct: backtestResult.annualizedReturnPct,
           sharpeRatio: backtestResult.sharpeRatio,
           maxDrawdownPct: backtestResult.maxDrawdownPct,
           cvar95DailyPct: null,
-          pitVerified: backtestResult.pitAuditPassed,
+          pitVerified: false,
           notes: `${backtestResult.factorName} (${backtestResult.barPeriodStart}..${backtestResult.barPeriodEnd}) · 超额 ${fmtPct(backtestResult.excessReturnPct)}`,
         }),
       });
@@ -622,8 +639,8 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
           symbol: dcfResult.symbol,
           headline: `${dcfResult.secName} 两阶段 DCF 估值跟踪（WACC ${dcfResult.assumptions.waccPct}% / 永续 ${dcfResult.assumptions.terminalGrowthPct}%）`,
           intrinsicValuePerShareCny: dcfResult.valuation.intrinsicValuePerShareCny,
-          currentPriceCny: dcfResult.valuation.currentPriceCny,
-          valuationSummary: `基于 ${dcfResult.basisReportName}（披露日 ${dcfResult.basisDisclosedDate}）：每股内在价值 ¥${dcfResult.valuation.intrinsicValuePerShareCny.toFixed(2)}，现价 ${dcfResult.valuation.currentPriceCny !== null ? `¥${dcfResult.valuation.currentPriceCny.toFixed(2)}` : '未拉取'}，安全边际 ${dcfResult.valuation.marginOfSafetyPct !== null ? `${dcfResult.valuation.marginOfSafetyPct.toFixed(1)}%` : '--'}`,
+
+          valuationSummary: `基于 ${dcfResult.basisReportName}（披露日 ${dcfResult.basisDisclosedDate}）：每股内在价值 ¥${dcfResult.valuation.intrinsicValuePerShareCny.toFixed(2)}，测算基准（${dcfResult.priceAsOf ? quoteStamp(dcfResult.priceAsOf) : dcfResult.valuation.currentPriceCny===null?'缺价':'手工假设'}）${dcfResult.valuation.currentPriceCny !== null ? `¥${dcfResult.valuation.currentPriceCny.toFixed(2)}` : '未拉取'}，安全边际 ${dcfResult.valuation.marginOfSafetyPct !== null ? `${dcfResult.valuation.marginOfSafetyPct.toFixed(1)}%` : '--'}`,
         }),
       });
       const json = (await resp.json()) as { thesis?: OpportunityThesis; error?: string };
@@ -671,7 +688,7 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
       <div className="flex flex-col gap-4 border-b border-slate-200 pb-5 dark:border-slate-800 lg:flex-row lg:items-end lg:justify-between">
         <div>
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            量化研究与估值建模 · 东财真实财报三表 (PIT 披露日) · 两阶段 DCF 数学核验 · A 股 T+1 防泄漏回测
+            量化研究与估值 · 财报披露与修订日期 · DCF 情景试算 · 次日开盘回测
           </p>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
             量化因子研究与企业财务三表估值
@@ -689,7 +706,7 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
             }`}
           >
             <Compass className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>实盘量化选股与联动</span>
+            <span>量化选股与联动</span>
           </button>
 
           <button
@@ -789,8 +806,8 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
                     ariaLabel="搜索估值目标股票"
                     placeholder="搜代码 / 名称 / 拼音..."
                     onSelectSymbol={(sym) => {
-                      setValSymbol(sym);
-                      loadLocalFinancialsAndDcf(sym, pitAsOfDate || undefined);
+                      setValSymbol(sym); onSelection?.(sym);
+
                     }}
                   />
                 </div>
@@ -805,7 +822,7 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
                       onChange={(e) => {
                         const next = e.target.value;
                         setPitAsOfDate(next);
-                        loadLocalFinancialsAndDcf(valSymbol, next || undefined);
+
                       }}
                       className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:[color-scheme:dark]"
                     />
@@ -814,7 +831,7 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
                         type="button"
                         onClick={() => {
                           setPitAsOfDate('');
-                          loadLocalFinancialsAndDcf(valSymbol);
+
                         }}
                         className="whitespace-nowrap rounded border border-slate-300 px-2 py-1.5 text-xs text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
                       >
@@ -840,8 +857,8 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
                     key={q.symbol}
                     type="button"
                     onClick={() => {
-                      setValSymbol(q.symbol);
-                      loadLocalFinancialsAndDcf(q.symbol, pitAsOfDate || undefined);
+                      setValSymbol(q.symbol); onSelection?.(q.symbol);
+
                     }}
                     className={`whitespace-nowrap rounded border px-2.5 py-1 text-xs font-mono transition-colors ${
                       valSymbol === q.symbol
@@ -1027,7 +1044,9 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
                         基准: {dcfResult.basisReportName}
                       </span>
                     </div>
-
+                    {dcfResult.notes?.map((note) => (
+                      <p className="mb-1 text-xs text-amber-700 dark:text-amber-300" key={note}>{note}</p>
+                    ))}
                     <div className="grid grid-cols-2 gap-3 text-xs">
                       <div>
                         <label className="block font-medium text-slate-600 dark:text-slate-400">
@@ -1067,12 +1086,13 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
                       </div>
                       <div>
                         <label className="block font-medium text-slate-600 dark:text-slate-400">
-                          参考现价 (CNY)
+                          手工价格假设 (CNY)
                         </label>
                         <input
                           type="number"
                           step="0.01"
                           value={overridePrice}
+                          min="0.01" placeholder={pitAsOfDate?'留空取截止日有效报价':'留空取最新有效报价'}
                           onChange={(e) => setOverridePrice(e.target.value)}
                           className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                         />
@@ -1150,6 +1170,11 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
 
                   {/* Right: Intrinsic Value KPIs & 5x5 Sensitivity Grid */}
                   <div className="space-y-5 rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900 lg:col-span-8">
+                    <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
+                      {!pitAsOfDate&&<CurrentQuote symbol={dcfResult.symbol}/>}
+                      <span>测算基准 · {dcfResult.priceAsOf ? quoteStamp(dcfResult.priceAsOf) : dcfResult.valuation.currentPriceCny===null?'无有效报价':'手工假设'}</span>
+                      <span>重算后更新安全边际与逆向估值</span>
+                    </div>
                     <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
                       <div>
                         <div className="text-xs text-slate-500 dark:text-slate-400">每股内在价值</div>
@@ -1158,7 +1183,7 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
                         </div>
                       </div>
                       <div>
-                        <div className="text-xs text-slate-500 dark:text-slate-400">当前参考市价</div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400">测算基准价</div>
                         <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                           {dcfResult.valuation.currentPriceCny !== null
                             ? `¥${dcfResult.valuation.currentPriceCny.toFixed(2)}`
@@ -1233,7 +1258,7 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
                             </span>
                             {dcfResult.reverseDcf.impliedFcfGrowthPct !== null && (
                               <span className="font-mono text-xs font-semibold text-sky-700 dark:text-sky-400">
-                                现价隐含 5Y FCF 年化增速：
+                                基准价隐含 5Y FCF 年化增速：
                                 {dcfResult.reverseDcf.impliedFcfGrowthPct >= 0 ? '+' : ''}
                                 {dcfResult.reverseDcf.impliedFcfGrowthPct.toFixed(1)}%
                               </span>
@@ -1437,7 +1462,7 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
               <div className="space-y-3 lg:col-span-7">
                 <div className="flex items-center justify-between">
                   <label className="text-xs font-medium text-slate-600 dark:text-slate-400">
-                    实盘标的股票池（已选 {universeSymbols.length} 只真实 A 股）
+                    研究标的股票池（已选 {universeSymbols.length} 只真实 A 股）
                   </label>
                   <div className="flex items-center gap-2">
                     <StockSearchBar
@@ -1506,7 +1531,7 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
                         checked={forceSyncBars}
                         onChange={(e) => setForceSyncBars(e.target.checked)}
                       />
-                      <span>强制重拉腾讯前复权日线</span>
+                      <span>更新 Tushare 前复权日线</span>
                     </label>
                   </div>
 
@@ -1539,7 +1564,7 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
                 点击「同步真实日线并运行 PIT 回测」开始跨标的截面因子验证
               </p>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                系统将自动同步各标的真实前复权日线（若选用 QUALITY_ROE 同步东财 PIT 财报），严控 T+1、涨跌停、印花税/佣金/滑点与等权基准对比。
+                以前复权日线进行研究。收盘选股，下一交易日按开盘价试算，等权基准使用相同费用和交易限制。
               </p>
             </div>
           ) : (
@@ -1557,22 +1582,37 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
                   <div>
                     <div className="font-semibold">
                       {backtestResult.pitAuditPassed
-                        ? 'PIT 防未来函数审计通过 (0 次未来泄漏)'
-                        : '检测到 PIT 时点异常'}
+                        ? '研究回测 · 样本内试算'
+                        : '回测不完整 · 不可用于模型晋级'}
                     </div>
                     <div className="mt-0.5 opacity-90">{backtestResult.pitAuditDetails}</div>
                   </div>
                 </div>
                 <button
                   type="button"
-                  disabled={modelActionLoading}
+                  disabled={modelActionLoading || !backtestResult.pitAuditPassed}
                   onClick={() => void handleRegisterFactorExperiment()}
                   className="shrink-0 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
                 >
-                  登记因子至 Champion/Challenger 台账
+                  登记为候选实验
                 </button>
               </div>
-
+              <details className="border-y border-slate-200 py-3 text-xs dark:border-slate-700">
+                <summary className="cursor-pointer font-semibold">逐期成交与受阻明细 · {backtestResult.rebalanceCount} 期</summary>
+                <div className="mt-2 max-h-72 overflow-auto">
+                  <table className="w-full text-left tabular-nums">
+                    <thead><tr>{['信号收盘','试算开盘','入选','期末持仓','现金','换手','未成交原因'].map((label) =>
+                      <th className="px-2 py-2" key={label}>{label}</th>)}</tr></thead>
+                    <tbody>{backtestResult.navSeries.slice(1).reverse().map((row) => (
+                      <tr key={row.date} className="border-t border-slate-200 dark:border-slate-700">
+                        {[row.signalDate, row.executionDate, row.selected?.join(' ') || '无', row.held?.join(' ') || '空仓',
+                          row.cashPct + '%', row.turnoverPct + '%', row.blocked?.join(' · ') || '—'].map((value, i) =>
+                            <td key={i} className="px-2 py-2">{value}</td>)}
+                      </tr>
+                    ))}</tbody>
+                  </table>
+                </div>
+              </details>
               {backtestNotice && (
                 <div className="flex items-center gap-2 rounded-lg border border-sky-300 bg-sky-50 px-4 py-2.5 text-xs text-sky-900 dark:border-sky-900/60 dark:bg-sky-950/40 dark:text-sky-200">
                   <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -1851,7 +1891,7 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
                         </div>
                       </div>
                       <div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400">记录现价</div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">建卡时参考价</div>
                         <div className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100">
                           {t.currentPriceCny !== null ? `¥${t.currentPriceCny.toFixed(2)}` : '--'}
                         </div>
@@ -1970,7 +2010,7 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
             <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-12">
               <div className="space-y-2 lg:col-span-6">
                 <span className="block text-xs font-medium text-slate-600 dark:text-slate-400">
-                  优化资产池（点击增减，当前已选 {optSymbols.length} 只；支持从「实盘量化选股」一键导入动态池）
+                  优化资产池（点击增减，当前已选 {optSymbols.length} 只；支持从「研究量化选股」一键导入动态池）
                 </span>
                 <div className="flex flex-wrap gap-2">
                   {Array.from(new Set([...optSymbols, ...QUICK_SYMBOLS.map((q) => q.symbol)])).map(
@@ -2007,13 +2047,13 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
               <div className="grid grid-cols-2 gap-3 text-xs lg:col-span-6 sm:grid-cols-4">
                 <div>
                   <label htmlFor="m7-cash-pct" className="block font-medium text-slate-600 dark:text-slate-400">
-                    现金缓冲 (%)
+                    最低现金比例 (%)
                   </label>
                   <input
                     id="m7-cash-pct"
                     type="number"
                     min={0}
-                    max={80}
+                    max={95}
                     value={optCashPct}
                     onChange={(e) => setOptCashPct(e.target.value)}
                     className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
@@ -2026,7 +2066,7 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
                   <input
                     id="m7-cap-pct"
                     type="number"
-                    min={15}
+                    min={1}
                     max={100}
                     value={optMaxCapPct}
                     onChange={(e) => setOptMaxCapPct(e.target.value)}
@@ -2160,7 +2200,7 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
                     <div className="flex flex-col justify-between gap-3 border-b border-slate-100 pb-4 dark:border-slate-800 lg:flex-row lg:items-center">
                       <div>
                         <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                          当前选中方案权重明细：{chosen.label}（现金保留 {optReport.cashBufferPct}%）
+                          {chosen.label} · 实际保留现金 {optReport.cashBufferPct}% · 单票上限 {optReport.maxSingleWeightPct}%
                         </h3>
                         <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                           单票风险贡献 (Marginal Risk Contribution) 与建议配比
@@ -2181,7 +2221,7 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
                           onClick={() => void handleApplyWeightsToPolicy()}
                           className="whitespace-nowrap rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600 dark:hover:bg-sky-500"
                         >
-                          导入组合投资政策 (只读计划)
+                          仅导入目标权重
                         </button>
                       </div>
                     </div>
@@ -2293,7 +2333,8 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
                         <div className="inline-flex flex-wrap justify-end gap-1.5">
                           <button
                             type="button"
-                            disabled={modelActionLoading || exp.role === 'CHAMPION'}
+                            disabled={modelActionLoading || exp.role === 'CHAMPION' || !exp.pitVerified}
+                            title={exp.pitVerified ? '晋升实验' : '待完成独立时点验证'}
                             onClick={() => void handleUpdateModelRole(exp.experimentId, 'CHAMPION')}
                             className="whitespace-nowrap rounded border border-emerald-300 px-2 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-50 disabled:opacity-40 dark:border-emerald-800 dark:text-emerald-300 dark:hover:bg-emerald-950/40"
                           >

@@ -65,7 +65,7 @@ const CompactStockTable: React.FC<{
           <tr>
             <th className="py-1.5 pr-2 font-medium">标的 / 状态成因</th>
             <th className="px-2 py-1.5 font-medium">状态</th>
-            <th className="px-2 py-1.5 text-right font-medium">涨跌 / 现价</th>
+            <th className="px-2 py-1.5 text-right font-medium">涨跌 / 收盘</th>
             <th className="px-2 py-1.5 text-right font-medium">成交 / 量比</th>
             <th className="py-1.5 pl-2 text-right font-medium">跳转</th>
           </tr>

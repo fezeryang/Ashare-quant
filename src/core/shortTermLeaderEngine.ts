@@ -261,8 +261,8 @@ export function evaluateBarLimitState(
   isOneWordLimitUp: boolean;
   closePositionInRange: number;
 } {
-  const limitRatio = getPriceLimitRatio(board, stStatus);
-  const limits = calculatePriceLimits(bar.preClose > 0 ? bar.preClose : bar.open, board, stStatus);
+  const limits = calculatePriceLimits(bar.preClose > 0 ? bar.preClose : bar.open, board, stStatus, bar.tradeDate);
+  const limitRatio = limits.limitRatio;
   const upperLimitPrice = limits.upperLimitPrice;
   const lowerLimitPrice = limits.lowerLimitPrice;
 

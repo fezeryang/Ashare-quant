@@ -45,13 +45,29 @@ test('M7 service: anomaly scanner, multi-model optimization, M4 policy import, a
   const store = new InvestmentStore(path.join(dir, 'm7.db'));
 
   try {
-    store.upsertInstrument('600519.SH', '贵州茅台', true);
-    store.upsertInstrument('600036.SH', '招商银行', true);
-    store.upsertInstrument('300750.SZ', '宁德时代', true);
+    // The market-wide breadth denominator only includes the dated listing directory.
+    store.upsertInstrument('600519.SH', '贵州茅台', true, {listDate: '2001-08-27'});
+    store.upsertInstrument('600036.SH', '招商银行', true, {listDate: '2002-04-09'});
+    store.upsertInstrument('300750.SZ', '宁德时代', true, {listDate: '2018-06-11'});
 
-    store.saveDailyBars('600519.SH', 'day', buildBars(1500, 0.001, 0.006, false));
-    store.saveDailyBars('600036.SH', 'day', buildBars(38, 0.0015, 0.009, false));
-    store.saveDailyBars('300750.SZ', 'day', buildBars(180, 0.003, 0.022, true));
+    // Supply a complete exchange calendar and consistently dated authorized fixtures.
+    const now=new Date(Date.now()+8*3600_000);
+    if(now.getUTCHours()<15)now.setUTCDate(now.getUTCDate()-1);
+    const calendar=Array.from({length:80},(_,i)=>{
+      const day=new Date(+now-(79-i)*86400000);
+      return {calDate:day.toISOString().slice(0,10),exchange:'SSE',isOpen:![0,6].includes(day.getUTCDay()),pretradeDate:null};
+    });
+    store.saveTradingCalendar(calendar);
+    const dates=calendar.filter(c=>c.isOpen).slice(-45);
+    const dated=(rows:DailyBar[])=>rows.map((b,i)=>({...b,origin:'REAL_AUTHORIZED' as const,source:'Tushare fixture',date:dates[i].calDate}));
+    store.saveDailyBars('600519.SH', 'day', dated(buildBars(1500, 0.001, 0.006, false)));
+    store.saveDailyBars('600036.SH', 'day', dated(buildBars(38, 0.0015, 0.009, false)));
+    store.saveDailyBars('300750.SZ', 'day', dated(buildBars(180, 0.003, 0.022, true)));
+    store.saveDailyBars('000001.SZ','day',dated(buildBars(10,0.001,0.006)).slice(0,-1));
+    const stale=await scanWatchlistAnomaliesAndBenchmark(store,{symbols:['000001.SZ','000002.SZ']});
+    assert.equal(stale.anomalies.length,0);
+    assert.match(stale.excluded[0].reason,/STALE/);
+    assert.match(stale.excluded[1].reason,/UNAVAILABLE/);
 
     const scanRes = await scanWatchlistAnomaliesAndBenchmark(store, {
       symbols: ['600519.SH', '600036.SH', '300750.SZ'],
@@ -60,6 +76,8 @@ test('M7 service: anomaly scanner, multi-model optimization, M4 policy import, a
       iterations: 20,
     });
     assert.equal(scanRes.symbols.length, 3);
+    assert.equal(scanRes.windowStart,dates.at(-21)!.calDate);
+    assert.deepEqual(scanRes.refreshedSymbols,[]);
     assert.equal(scanRes.anomalies[0].symbol, '300750.SZ');
     assert.equal(scanRes.anomalies[0].signalTag, 'VOLUME_SURGE');
     assert.equal(scanRes.benchmark.withinPrdBudget, true);
@@ -67,7 +85,7 @@ test('M7 service: anomaly scanner, multi-model optimization, M4 policy import, a
     const optReport = await optimizeMultiModelPortfolio(store, {
       symbols: ['600519.SH', '600036.SH', '300750.SZ'],
       cashBufferPct: 12,
-      maxSingleWeightPct: 45,
+      maxSingleWeightPct: 25,
       syncBars: false,
     });
     assert.equal(optReport.models.length, 4);
@@ -79,17 +97,30 @@ test('M7 service: anomaly scanner, multi-model optimization, M4 policy import, a
       cashBufferPct: optReport.cashBufferPct,
       maxSingleWeightPct: optReport.maxSingleWeightPct,
     });
-    assert.equal(snapshot.policy.minCashBufferPct, 12);
+    assert.equal(snapshot.policy.minCashBufferPct, 10);
+    assert.equal(snapshot.policy.maxSinglePositionWeightPct, 25);
+    await assert.rejects(applyOptimizerWeightsToPolicy(store, 'p-readonly-main', {
+      method: 'EW', weights: [{ symbol: optReport.symbols[0], targetWeightPct: 45 }],
+      cashBufferPct: 10, maxSingleWeightPct: 45,
+    }), /单票上限/);
+    assert.deepEqual(store.getPortfolioPolicy('p-readonly-main'), snapshot.policy);
     const totalPolicyWeight = snapshot.policy.targetWeights.reduce(
       (acc, item) => acc + item.targetWeightPct,
       0,
     );
-    assert.ok(totalPolicyWeight <= 88.01);
+    assert.equal(totalPolicyWeight, 75);
+    assert.equal(optReport.cashBufferPct, 25);
+    const two = await optimizeMultiModelPortfolio(store, {
+      symbols: ['600519.SH', '600036.SH'], cashBufferPct: 10, maxSingleWeightPct: 20, syncBars: false,
+    });
+    assert.equal(two.cashBufferPct, 60);
+    for (const model of two.models) assert.deepEqual(model.weights.map((w) => w.targetWeightPct), [20, 20]);
 
     const champ1 = registerModelExperiment(store, {
       modelName: 'HRP_Baseline_v1',
       modelType: 'OPTIMIZER',
       role: 'CHAMPION',
+      pitVerified: true,
       parametersSummary: 'cash=12%, cap=45%',
       annualReturnPct: hrp.annualReturnPct,
       sharpeRatio: hrp.sharpeRatio,
@@ -100,6 +131,7 @@ test('M7 service: anomaly scanner, multi-model optimization, M4 policy import, a
       modelName: 'MinVar_Challenger_v2',
       modelType: 'OPTIMIZER',
       role: 'CHALLENGER',
+      pitVerified: true,
       parametersSummary: 'cash=12%, cap=45%',
       annualReturnPct: hrp.annualReturnPct + 1.2,
       sharpeRatio: hrp.sharpeRatio + 0.15,

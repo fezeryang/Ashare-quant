@@ -73,7 +73,7 @@ test('evaluateBarLimitState distinguishes SH/SZ 10%, ChiNext 20%, ST 5%, broken-
   const stOneWord = evaluateBarLimitState(
     {
       symbol: '000004.SZ',
-      tradeDate: '2026-12-11',
+      tradeDate: '2026-07-03',
       open: 10.5,
       high: 10.5,
       low: 10.5,

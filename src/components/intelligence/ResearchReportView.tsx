@@ -10,6 +10,9 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { EventCitation, ResearchReviewStatus, ResearchRun } from '../../domain/types';
+import {EvidenceReader} from './EvidenceReader';
+import {useReadingSize} from '../ReadingTools';
+import {ArgumentChart,EvidenceMap} from './IntelligenceCharts';
 import { SafeInlineMarkdown, SafeMarkdownProse } from './SafeMarkdownProse';
 
 interface ResearchReportViewProps {
@@ -63,6 +66,8 @@ export const ResearchReportView: React.FC<ResearchReportViewProps> = ({
     setReviewNote(activeRun.reviewNote ?? '');
   }, [activeRun.runId, activeRun.reviewNote]);
 
+  const {style,tools}=useReadingSize();
+  const matched=activeRun.citations.filter(c=>c.verified).length;
   const statusMeta = RUN_STATUS_META[activeRun.status];
   const reviewMeta = REVIEW_STATUS_LABEL[activeRun.reviewStatus ?? 'PENDING_REVIEW'];
   const canResume =
@@ -78,7 +83,7 @@ export const ResearchReportView: React.FC<ResearchReportViewProps> = ({
     activeRun.status === 'RUNNING';
 
   return (
-    <div className="space-y-5">
+    <div className="ix-reader space-y-5" style={style}>
       {/* Run header + lifecycle actions */}
       <div className="flex flex-col gap-3 border-b border-slate-100 pb-4 dark:border-slate-800 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
@@ -99,7 +104,7 @@ export const ResearchReportView: React.FC<ResearchReportViewProps> = ({
             )}
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
-            <span>任务 {activeRun.runId}</span>
+            <time dateTime={activeRun.createdAt}>{new Date(activeRun.createdAt).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})} 上海</time>
             <span>模型 {activeRun.modelUsed ?? activeRun.requestedModel ?? '未执行'}</span>
             <span>工具轮次上限 {activeRun.maxToolTurns ?? 3}</span>
             {activeRun.tokenUsage && (
@@ -112,6 +117,7 @@ export const ResearchReportView: React.FC<ResearchReportViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {tools}
           {canResume && (
             <button
               type="button"
@@ -148,7 +154,8 @@ export const ResearchReportView: React.FC<ResearchReportViewProps> = ({
         </div>
       </div>
 
-      {/* Durable Step Checkpoints */}
+      <details className="ix-audit"><summary>执行过程 · {activeRun.steps.filter(s=>s.status==='DONE').length} / {activeRun.steps.length} 步</summary>
+      <div className="er-byline">任务 {activeRun.runId}</div>
       <ol className="divide-y divide-slate-100 rounded-md border border-slate-200 bg-slate-50/50 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-950/40">
         {activeRun.steps.map((step) => (
           <li key={step.stepIndex} className="flex items-start justify-between gap-3 px-4 py-2.5 text-xs">
@@ -182,6 +189,7 @@ export const ResearchReportView: React.FC<ResearchReportViewProps> = ({
           </li>
         ))}
       </ol>
+      </details>
 
       {/* Error / Injection / Key Notice */}
       {activeRun.errorMessage && (
@@ -204,99 +212,29 @@ export const ResearchReportView: React.FC<ResearchReportViewProps> = ({
       {/* Executive Summary */}
       {activeRun.outputSummary && (
         <div className="space-y-1.5">
-          <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">核心研判摘要</h3>
+          <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">研究摘要</h3>
+          {activeRun.status==='COMPLETED'&&<div className="ix-disclosure">
+            {activeRun.evidence?.document?'指定公告':'局部检索'} · {activeRun.citations.length?
+              '原文匹配 '+matched+' / '+activeRun.citations.length+' 条引用。'+(matched<activeRun.citations.length?'部分引用未能核对，请先查阅下方原文。':'引用匹配不代表结论已验证。'):
+              '本次没有可核验的公告引用。新闻标题和讨论样本需另查原文。'}
+          </div>}
           <SafeMarkdownProse content={activeRun.outputSummary} />
         </div>
       )}
 
-      {/* PRD FR-05 Epistemic 6-Part Separation */}
-      {activeRun.epistemicBreakdown && (
-        <div className="space-y-3 border-t border-slate-100 pt-4 dark:border-slate-800">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-              认知分层拆解（事实 / 计算 / 假设 / 推断 / 未知缺口 / 失效条件）
-            </h3>
-            <span className="font-mono text-[11px] text-slate-500">
-              严格区分可验证事实与主观推断
-            </span>
-          </div>
+      {activeRun.evidence ? <details className="ix-audit">
+        <summary>冻结证据 · {activeRun.evidence.document ? `${activeRun.evidence.document.pageCount} 页 / ${activeRun.evidence.chunks.length} 个切片` : '未指定全文'}{activeRun.evidence.chart?' · 已绑定图表':''}</summary>
+        <EvidenceReader run={activeRun}/>
+      </details> : activeRun.announcementId && <p role="alert">历史任务缺少全文覆盖记录，涉及未披露的判断请重新核对。</p>}
 
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <div className="space-y-1.5 border-t border-slate-200 pt-2.5 dark:border-slate-800">
-              <div className="font-mono text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-                1. 已核验事实（FACTS）
-              </div>
-              <ul className="space-y-1 text-xs leading-relaxed text-slate-700 dark:text-slate-300">
-                {activeRun.epistemicBreakdown.facts.map((item, idx) => (
-                  <li key={idx}>· <SafeInlineMarkdown text={item} /></li>
-                ))}
-              </ul>
-            </div>
-
-            <div className="space-y-1.5 border-t border-slate-200 pt-2.5 dark:border-slate-800">
-              <div className="font-mono text-[11px] font-semibold text-sky-700 dark:text-sky-400">
-                2. 确定性计算结果（CALCULATIONS）
-              </div>
-              <ul className="space-y-1 text-xs leading-relaxed text-slate-700 dark:text-slate-300">
-                {activeRun.epistemicBreakdown.calculations.map((item, idx) => (
-                  <li key={idx}>· <SafeInlineMarkdown text={item} /></li>
-                ))}
-              </ul>
-            </div>
-
-            <div className="space-y-1.5 border-t border-slate-200 pt-2.5 dark:border-slate-800">
-              <div className="font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                3. 关键前置假设（ASSUMPTIONS）
-              </div>
-              <ul className="space-y-1 text-xs leading-relaxed text-slate-700 dark:text-slate-300">
-                {activeRun.epistemicBreakdown.assumptions.map((item, idx) => (
-                  <li key={idx}>· <SafeInlineMarkdown text={item} /></li>
-                ))}
-              </ul>
-            </div>
-
-            <div className="space-y-1.5 border-t border-slate-200 pt-2.5 dark:border-slate-800">
-              <div className="font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                4. 分析推断（INFERENCES）
-              </div>
-              <ul className="space-y-1 text-xs leading-relaxed text-slate-700 dark:text-slate-300">
-                {activeRun.epistemicBreakdown.inferences.map((item, idx) => (
-                  <li key={idx}>· <SafeInlineMarkdown text={item} /></li>
-                ))}
-              </ul>
-            </div>
-
-            <div className="space-y-1.5 border-t border-amber-200 pt-2.5 dark:border-amber-900/50">
-              <div className="font-mono text-[11px] font-semibold text-amber-700 dark:text-amber-400">
-                5. 未知与信息缺口（UNKNOWNS / UNAVAILABLE）
-              </div>
-              <ul className="space-y-1 text-xs leading-relaxed text-slate-700 dark:text-slate-300">
-                {activeRun.epistemicBreakdown.unknowns.map((item, idx) => (
-                  <li key={idx}>· <SafeInlineMarkdown text={item} /></li>
-                ))}
-              </ul>
-            </div>
-
-            <div className="space-y-1.5 border-t border-rose-200 pt-2.5 dark:border-rose-900/50">
-              <div className="font-mono text-[11px] font-semibold text-rose-700 dark:text-rose-400">
-                6. 逻辑失效条件（INVALIDATION CONDITIONS）
-              </div>
-              <ul className="space-y-1 text-xs leading-relaxed text-slate-700 dark:text-slate-300">
-                {activeRun.epistemicBreakdown.invalidationConditions.map((item, idx) => (
-                  <li key={idx}>· <SafeInlineMarkdown text={item} /></li>
-                ))}
-              </ul>
-            </div>
-          </div>
-        </div>
-      )}
-
+      {!!activeRun.evidence?.context.publicBrief&&<EvidenceMap key={activeRun.runId} brief={activeRun.evidence.context.publicBrief as import('../../domain/types').StockPublicBrief} uses={activeRun.evidenceUse}/>}
+      {activeRun.epistemicBreakdown&&<ArgumentChart key={'argument'+activeRun.runId} data={activeRun.epistemicBreakdown}/>}
       {/* Independent Devil's Advocate Counter-Thesis */}
       {activeRun.counterThesis && (
         <div className="space-y-2.5 border-t border-slate-100 pt-4 dark:border-slate-800">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-              独立反方证伪核查 · {activeRun.counterThesis.headline}
+              反方核查 · {activeRun.counterThesis.headline}
             </h3>
             <span className="font-mono text-[11px] text-slate-500">
               {activeRun.counterThesis.verificationScoreNote}
@@ -345,15 +283,15 @@ export const ResearchReportView: React.FC<ResearchReportViewProps> = ({
         <div className="space-y-2 border-t border-slate-100 pt-4 dark:border-slate-800">
           <div className="flex items-center justify-between text-xs">
             <h3 className="font-semibold text-slate-900 dark:text-slate-100">
-              原文页码溯源引用 ({activeRun.citations.length})
+              {activeRun.status==='COMPLETED'?'原文页码溯源引用':'取证阶段摘录'} ({activeRun.citations.length})
             </h3>
             <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-              已核验 {activeRun.citations.filter((c) => c.verified).length}/{activeRun.citations.length}
+              已核验 {matched}/{activeRun.citations.length}
             </span>
           </div>
           <div className="divide-y divide-slate-100 dark:divide-slate-800">
-            {activeRun.citations.map((c) => (
-              <div key={c.chunkId} className="flex flex-col gap-1 py-2 text-xs sm:flex-row sm:items-start sm:justify-between">
+            {activeRun.citations.map((c,index) => (
+              <div key={c.chunkId+index} className="flex flex-col gap-1 py-2 text-xs sm:flex-row sm:items-start sm:justify-between">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 font-mono text-[11px] text-slate-500 tabular-nums">
                     <span>
@@ -369,7 +307,7 @@ export const ResearchReportView: React.FC<ResearchReportViewProps> = ({
                       {c.verified ? '原文核验一致' : '未匹配原文'}
                     </span>
                   </div>
-                  <p className="mt-0.5 line-clamp-2 text-slate-700 dark:text-slate-300">
+                  <p className="mt-0.5 text-slate-700 dark:text-slate-300">
                     {c.quoteExcerpt}
                   </p>
                 </div>

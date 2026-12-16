@@ -1,0 +1,28 @@
+.fl{container-type:inline-size;font-size:13px;color:var(--ink);border:1px solid var(--line);border-radius:5px;background:var(--panel);margin-bottom:12px}
+.fl .fl-line{display:flex;flex-wrap:wrap;align-items:center;gap:7px}
+.fl .fl-heading{padding:10px 15px;border-bottom:1px solid var(--line)}
+.fl .fl-heading h1,.fl strong{margin-right:auto;font-size:14px;font-weight:600}
+.fl .fl-split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr)}
+.fl form,.fl .fl-history{padding:14px 16px;min-width:0;overflow-wrap:anywhere}
+.fl .fl-history{border-left:1px solid var(--line);max-height:680px;overflow:auto}
+.fl button,.fl select,.fl textarea,.fl input{color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:5px 8px;font:inherit;max-width:100%;min-width:0}
+.fl button{cursor:pointer;display:inline-flex;align-items:center;gap:5px;font-size:12px}
+.fl :is(button,select,input,textarea):disabled{opacity:.53;cursor:default}
+.fl button:enabled:hover,.fl button[aria-pressed=true],.fl .fl-state,.fl .fl-preview span,.fl .fl-source a,.fl [role=alert]{color:var(--accent)}
+.fl .fl-submit{background:var(--accent);color:var(--bg);font-weight:650;border:0;padding:8px 12px;margin-top:10px}
+.fl .fl-submit:enabled:hover{color:var(--bg);filter:brightness(1.07)}
+.fl .fl-inputs,.fl label,.fl p,.fl .fl-source,.fl .fl-preview{margin-top:10px}
+.fl .fl-inputs input{width:82px}
+.fl .fl-inputs,.fl label,.fl small,.fl dt,.fl summary,.fl .fl-empty{font-size:12px;color:var(--muted)}
+.fl .fl-preview{padding:8px;border-left:2px solid var(--accent);background:var(--bg)}
+.fl .fl-source{font-size:12px}.fl a:hover{text-decoration:underline}
+.fl label,.fl small{display:block}.fl small{margin-top:5px;line-height:1.6}
+.fl label :is(select,textarea,input){display:block;width:100%;margin-top:4px;font-size:13px}
+.fl .fl-record{border-top:1px solid var(--line);margin-top:12px;padding:12px 0 0}
+.fl details{margin:8px 0}.fl summary{cursor:pointer}
+.fl dl{display:grid;grid-template-columns:68px minmax(0,1fr);row-gap:4px;margin-top:8px}
+.fl dd{font-size:12px;white-space:pre-wrap}.fl .fl-record p{white-space:pre-wrap}
+@container (max-width:815px){.fl .fl-split{grid-template-columns:1fr}.fl .fl-history{border-left:0;border-top:1px solid var(--line)}}
+.fl .fl-meta,.fl .fl-reference { padding: 6px 15px; overflow-wrap: anywhere; }
+.fl .fl-reference { background: var(--bg); border-block: 1px solid var(--line); }
+.fl fieldset { min-width: 0; }

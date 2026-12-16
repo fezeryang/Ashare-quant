@@ -10,6 +10,44 @@ import {
 } from './executionM5Service.ts';
 import { generateAndSaveTradePlan, updatePortfolioPolicyAndMonitor } from './portfolioM4Service.ts';
 import { InvestmentStore } from './storage.ts';
+import { recordStatement } from './portfolioReconciliation.ts';
+
+test('older pending buys still reserve all costs and exposure after 200 newer closed orders', async t => {
+  const store = new InvestmentStore(':memory:');
+  t.after(() => store.close());
+  const portfolioId = 'order-test', symbol = '000001.SZ', day = '2026-12-14';
+  const now = day + 'T14:25:00+08:00';
+  t.mock.timers.enable({apis: ['Date'], now: Date.parse(now)});
+  store.createPortfolio(portfolioId, 'Test', 'SHADOW_SIM');
+  store.saveSnapshotTick({symbol, name: '测试', source: 'UNIT_TEST_FEED', origin: 'REAL_PUBLIC_PROBE',
+    lastPrice: 10, prevClose: 10, openPrice: 10, highPrice: 10, lowPrice: 10, volumeLots: 1000,
+    turnoverCny: 1000000, changePct: 0, eventTime: now, receivedTime: now, latencyMs: 0});
+  store.appendLedgerEntry({portfolioId, entryType: 'DEPOSIT', symbol: null, tradeDate: day, quantity: 0,
+    priceCny: 0, feeCny: 0, taxCny: 0, cashDeltaCny: 8000, note: 'test'});
+  const buy = {portfolioId, symbol, side: 'BUY' as const, limitPriceCny: 10, quantity: 100};
+  const first = (await submitShadowOrder(store, {...buy, clientOrderId: 'first'})).order;
+  assert.equal(first.status, 'SUBMITTED');
+  for (let i = 0; i < 205; i++) {
+    store.saveShadowOrder({...first, status: 'CANCELED', orderId: 'closed-' + i,
+      clientOrderId: 'canceled-' + i, createdAt: day + 'T06:25:01Z'});
+  }
+  assert.equal(store.listShadowOrders(portfolioId, 200).some(o => o.orderId === first.orderId), false);
+  assert.deepEqual(store.listOpenShadowOrders(portfolioId).map(o => o.orderId), [first.orderId]);
+  const second = (await submitShadowOrder(store, {...buy, clientOrderId: 'second'})).order;
+  assert.equal(second.status, 'RISK_REJECTED');
+  assert.match(second.rejectReason!, /单票集中度/);
+  await updatePortfolioPolicyAndMonitor(store, portfolioId, {maxSinglePositionWeightPct: 100, minCashBufferPct: 0});
+  const full = (await submitShadowOrder(store, {...buy, quantity: 700, clientOrderId: 'full'})).order;
+  assert.match(full.rejectReason!, /超过可用资金/);
+  assert.deepEqual(toggleGlobalKillSwitch(store, {active: true, reason: 'test', cancelOpenOrders: true}).canceledOrderIds,
+    [first.orderId]);
+  toggleGlobalKillSwitch(store, {active: false, reason: 'test'});
+  recordStatement(store, portfolioId, {day, cashCny: 8100, positions: []});
+  const mismatch = (await submitShadowOrder(store, {...buy, clientOrderId: 'mismatch'})).order;
+  assert.match(mismatch.rejectReason!, /外部对账存在差异/);
+  recordStatement(store, portfolioId, {day, cashCny: 8000, positions: []});
+  assert.equal((await submitShadowOrder(store, {...buy, clientOrderId: 'match'})).order.status, 'SUBMITTED');
+});
 
 test('M5 Chaos Drill Suite passes all 7 fault-injection checks without polluting caller store', async () => {
   const hostStore = new InvestmentStore(':memory:');

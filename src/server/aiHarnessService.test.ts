@@ -59,7 +59,7 @@ test('aiHarnessService supports durable checkpoint pause/resume, read-only audit
         title: '招商银行股份有限公司2026年半年度利润分配方案公告',
         disclosedTime: '2026-12-05T16:00:00.000Z',
         adjunctUrl: 'https://static.cninfo.com.cn/finalpage/2026-12-05/1225709900.PDF',
-        sha256: 'abc123',
+        sha256: 'a'.repeat(64),
         byteLength: 102400,
         pageCount: 1,
         chunkCount: chunks.length,
@@ -106,7 +106,7 @@ test('aiHarnessService supports durable checkpoint pause/resume, read-only audit
       note: '买入招行',
     });
 
-    const [linked] = attachHoldingsMatch(store.listIntelligenceEvents({ symbol: '600036.SH' }), store);
+    const [linked] = attachHoldingsMatch(store.listIntelligenceEvents({ symbol: '600036.SH' }), store, 'p-readonly-main');
     assert.equal(linked.holdingsMatch?.totalSharesHeld, 500);
     assert.ok(linked.holdingsMatch?.portfolioIds.includes('p-readonly-main'));
 
@@ -133,7 +133,7 @@ test('aiHarnessService supports durable checkpoint pause/resume, read-only audit
       skillId: 'skill-counter-thesis',
       symbol: '600036.SH',
       announcementId: 'ann-cmb-1',
-    });
+    },{stockBrief:async symbol=>({symbol,asOf:new Date().toISOString(),items:[],gaps:[],opinion:{source:'test',at:new Date().toISOString(),positive:2,negative:1,unknown:3}})});
     assert.equal(llmRun.status, 'AWAITING_MODEL_KEY');
     assert.ok(llmRun.citations.length > 0);
     assert.ok(llmRun.errorMessage?.includes('DEEPSEEK_API_KEY'));
@@ -147,7 +147,8 @@ test('aiHarnessService supports durable checkpoint pause/resume, read-only audit
       const authHeader = (init?.headers as Record<string, string>)?.Authorization;
       assert.equal(authHeader, 'Bearer ds-unit-test-key');
       const reqBody = JSON.parse(String(init?.body ?? '{}')) as { model: string; messages: unknown[] };
-      assert.equal(reqBody.model, 'deepseek-chat');
+      assert.equal(reqBody.model, 'deepseek-flash');
+      assert.doesNotMatch(String(init?.body), /get_portfolio_holdings|totalSharesHeld|holdingsMatch|cashCny|p-readonly-main|portfolioId|inWatchlist/);
 
       callTurn += 1;
       if (callTurn === 1) {
@@ -183,6 +184,7 @@ test('aiHarnessService supports durable checkpoint pause/resume, read-only audit
               message: {
                 role: 'assistant',
                 content: JSON.stringify({
+                  evidenceUse:[{id:'O1',decision:'背景',scenario:'NONE',reason:'错误计数 100',verify:'核实标题'}],
                   summary: '招商银行2026年半年度利润分配方案拟每股派发现金红利1.013元（含税），分红稳健。',
                   headline: '招商银行分红可持续性反方核查',
                   primaryConclusion: '公司拟每股派发现金红利1.013元（含税），分红力度稳健，但需关注净息差收窄对资本内生补充的压力。',
@@ -216,7 +218,10 @@ test('aiHarnessService supports durable checkpoint pause/resume, read-only audit
       fetchImpl: mockFetch,
     });
     assert.equal(resumedDeepSeek.status, 'COMPLETED');
-    assert.equal(resumedDeepSeek.modelUsed, 'deepseek-chat');
+    assert.equal(resumedDeepSeek.modelUsed, 'deepseek-flash');
+    assert.match(store.getResearchRun(llmRun.runId)?.evidenceUse?.[0].reason??'',/6 条标题/);
+    assert.equal(store.listResearchRuns(1,null,'600036.SH')[0].runId,llmRun.runId);
+    assert.equal(store.listResearchRuns(1,null,'000001.SZ').length,0);
     assert.ok(resumedDeepSeek.outputSummary?.includes('1.013'));
     assert.ok(resumedDeepSeek.citations.some((c) => c.chunkId === chunks[0].chunkId && c.verified));
     const deepSeekAudits = store.getToolAuditLogs(llmRun.runId);

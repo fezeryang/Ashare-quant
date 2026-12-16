@@ -1,0 +1,5 @@
+.v4 .reading-size{display:flex;align-items:center;flex-wrap:nowrap;gap:4px;margin-left:auto;font-size:14px}
+.v4 .reading-size button{display:grid;place-content:center;width:31px;height:31px;padding:0;color:var(--muted);border:1px solid var(--line);border-radius:4px}
+.v4 .reading-size output{width:26px;text-align:center}
+.v4 .reading-size button:hover:enabled{color:var(--accent);background:var(--hover)}
+.v4 .reading-size button:disabled{opacity:.48}

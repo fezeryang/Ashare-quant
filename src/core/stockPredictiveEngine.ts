@@ -56,7 +56,10 @@ export function computeStockTechnicalIndicators(
     .filter((b) => Number.isFinite(b.close) && b.close > 0)
     .sort((a, b) => a.date.localeCompare(b.date));
 
-  if (bars.length < 5) return null;
+  if (bars.length < 5 || bars.length!==rawBars.length || bars.some((b,i)=>
+    (i>0 && b.date===bars[i-1].date) || b.adjustment!==bars[0].adjustment ||
+    ![b.low,b.high,b.volumeLots,b.open].every(Number.isFinite) || b.low<=0 || b.volumeLots<0 ||
+    b.low>Math.min(b.open,b.close) || b.high<Math.max(b.open,b.close))) return null;
 
   const latest = bars[bars.length - 1];
   const prev = bars.length >= 2 ? bars[bars.length - 2] : null;
@@ -114,7 +117,7 @@ export function computeStockTechnicalIndicators(
     }
     const avgGain = gains / 14;
     const avgLoss = losses / 14;
-    rsi14 = avgLoss <= 1e-9 ? 100 : round2(100 - 100 / (1 + avgGain / avgLoss));
+    rsi14 = avgLoss <= 1e-9 ? (avgGain<=1e-9?null:100) : round2(100 - 100 / (1 + avgGain / avgLoss));
   }
 
   // KDJ (9, 3, 3)
@@ -157,10 +160,10 @@ export function computeStockTechnicalIndicators(
 
   // Volume Ratio vs prior 20D avg
   let volRatio20d: number | null = null;
-  if (bars.length >= 6 && latest.volumeLots > 0) {
+  if (bars.length >= 21 && latest.volumeLots > 0) {
     const winStart = Math.max(0, bars.length - 21);
     const prior = bars.slice(winStart, bars.length - 1).filter((b) => b.volumeLots > 0);
-    if (prior.length >= 4) {
+    if (prior.length === 20) {
       const avgVol = prior.reduce((s, b) => s + b.volumeLots, 0) / prior.length;
       if (avgVol > 0) volRatio20d = round2(latest.volumeLots / avgVol);
     }
@@ -169,19 +172,19 @@ export function computeStockTechnicalIndicators(
   // VWAP-20 & VWAP-60 (proxy for short/medium-term market chip holding cost)
   const computeVwap = (windowLen: number): number | null => {
     const slice = bars.slice(-Math.min(bars.length, windowLen));
-    if (slice.length < Math.min(5, windowLen)) return null;
+    if (slice.length < windowLen) return null;
     let pvSum = 0;
     let vSum = 0;
     for (const b of slice) {
       const typPrice = (b.high + b.low + b.close) / 3;
-      const w = b.volumeLots > 0 ? b.volumeLots : 1;
+      const w = b.volumeLots;
       pvSum += typPrice * w;
       vSum += w;
     }
     return vSum > 0 ? round2(pvSum / vSum) : null;
   };
-  const vwap20 = bars.length >= 10 ? computeVwap(20) : null;
-  const vwap60 = bars.length >= 30 ? computeVwap(60) : null;
+  const vwap20 = computeVwap(20);
+  const vwap60 = computeVwap(60);
   const priceVsVwap20Pct =
     vwap20 && vwap20 > 0 ? round2(((lastClose - vwap20) / vwap20) * 100) : null;
   const priceVsVwap60Pct =
@@ -198,7 +201,7 @@ export function computeStockTechnicalIndicators(
   const high60 = Math.max(...slice60.map((b) => b.high));
   const low60 = Math.min(...slice60.map((b) => b.low));
   const posIn60dRangePct =
-    bars.length >= 25 && high60 > low60
+    bars.length >= 60 && high60 > low60
       ? round2(clamp(((lastClose - low60) / (high60 - low60)) * 100, 0, 100))
       : null;
 
@@ -215,9 +218,11 @@ export function computeStockTechnicalIndicators(
   pushLevel('MA20 生命线', ma20Val);
   pushLevel('20日筹码成本(VWAP)', vwap20);
   pushLevel('MA60 季线支撑/压制', ma60Val);
-  pushLevel('20日箱体下沿', low20);
-  pushLevel('20日箱体上沿', high20);
-  if (bars.length >= 30) {
+  if (bars.length >= 20) {
+    pushLevel('20日箱体下沿', low20);
+    pushLevel('20日箱体上沿', high20);
+  }
+  if (bars.length >= 60) {
     pushLevel('60日波段低点', low60);
     pushLevel('60日波段高点', high60);
   }
@@ -242,7 +247,7 @@ export function computeStockTechnicalIndicators(
       volumePriceSignals.push(`缩量回踩 MA20 支撑（量比 ${volRatio20d.toFixed(2)}x），筹码惜售待放量方向选择`);
     }
   }
-  if (bars.length >= 12 && posIn20dRangePct >= 85 && volRatio20d !== null && volRatio20d < 0.85) {
+  if (bars.length >= 20 && posIn20dRangePct >= 85 && volRatio20d !== null && volRatio20d < 0.85) {
     volumePriceSignals.push('高位缩量滞涨/量价顶背离隐患（股价逼近20日高点但量能不足均量 0.85x）');
   }
   if (rsi14 !== null && rsi14 <= 30) {
@@ -260,7 +265,7 @@ export function computeStockTechnicalIndicators(
     }
   }
   if (volumePriceSignals.length === 0) {
-    volumePriceSignals.push('量价运行温和，等待放量方向性选择。');
+    volumePriceSignals.push(volRatio20d==null?'前 20 日有效成交量不足，未判断量能。':'未命中量价异动规则。');
   }
 
   let trendRegime: StockTechnicalIndicators['trendRegime'] = '区间箱体整理';
@@ -308,7 +313,7 @@ export function computeStockTechnicalIndicators(
     vwap60,
     priceVsVwap20Pct,
     priceVsVwap60Pct,
-    posIn20dRangePct,
+    posIn20dRangePct:bars.length>=20 && high20>low20 ? posIn20dRangePct : null,
     posIn60dRangePct,
     supportLevels,
     resistanceLevels,
@@ -513,11 +518,12 @@ export function computeStockFullDiagnosis(
   let dcfMarginOfSafetyPct: number | null = null;
   let impliedFcfGrowthPct: number | null = null;
   const latestFin = input.financials[0] ?? null;
-  if (latestFin && currentPrice !== null) {
+  const financialIssuer=/银行|证券|保险|多元金融/.test(industry);
+  if (!financialIssuer && latestFin && currentPrice !== null) {
     const annual =
       input.financials.find((f) => f.reportDate.endsWith('-12-31') && f.freeCashFlowCny !== null) ??
       latestFin;
-    let baseFcf = annual.freeCashFlowCny ?? annual.operatingCashFlowCny ?? annual.parentNetProfitCny ?? 0;
+    let baseFcf = annual.freeCashFlowCny ?? 0;
     if (annual !== latestFin || annual.reportDate.endsWith('-12-31')) {
       // already annual
     } else if (annual.reportDate.endsWith('-03-31')) baseFcf *= 4;
@@ -566,6 +572,7 @@ export function computeStockFullDiagnosis(
   }
 
   const valuationSummaryParts: string[] = [];
+  if(financialIssuer)valuationSummaryParts.push('金融企业停用通用现金流折现，结合 PB、ROE 与资本监管指标核查');
   if (input.dailyBasic?.peTtm !== null && input.dailyBasic?.peTtm !== undefined) {
     valuationSummaryParts.push(`PE(TTM) ${input.dailyBasic.peTtm.toFixed(1)}x`);
   }
@@ -599,7 +606,7 @@ export function computeStockFullDiagnosis(
   };
 
   // 5-Dimension Scoring
-  const techScore: number | null = technicals
+  const techScore: number | null = technicals && technicals.ma20!=null
     ? Math.round(
         clamp(
           50 +
@@ -627,7 +634,7 @@ export function computeStockFullDiagnosis(
       )
     : null;
 
-  const chipScore: number | null = technicals
+  const chipScore: number | null = technicals && (technicals.priceVsVwap20Pct!=null || technicals.volRatio20d!=null)
     ? Math.round(
         clamp(
           52 +
@@ -718,7 +725,7 @@ export function computeStockFullDiagnosis(
       id: 'TECHNICAL',
       label: '技术动能与趋势',
       score: techScore,
-      verdict: technicals ? technicals.trendRegime : 'K线待同步',
+      verdict: techScore!=null && technicals ? technicals.trendRegime : '有效日线不足',
       detail: technicals
         ? `MACD ${technicals.macdSignal} · RSI(14) ${technicals.rsi14 ?? '--'} · 20日区间位置 ${technicals.posIn20dRangePct ?? '--'}%`
         : '同步至少 20 日前复权 K 线后计算均线、MACD、RSI 与 KDJ。',
@@ -775,20 +782,21 @@ export function computeStockFullDiagnosis(
 
   const validDimScores = dimensions.map((d) => d.score).filter((s): s is number => s !== null);
   const compositeScore =
-    validDimScores.length > 0
+    validDimScores.length >= 2 && techScore!=null
       ? Math.round(validDimScores.reduce((a, b) => a + b, 0) / validDimScores.length)
       : null;
 
   // Deterministic 1–5 Trading Day Predictive Price Corridors (anchored strictly to real ATR14 + support/resistance)
   const predictiveScenarios: StockPredictiveScenario[] = [];
-  if (currentPrice !== null && currentPrice > 0) {
-    const atr = technicals?.atr14 ?? round2(currentPrice * 0.028);
-    const nearestSupport = technicals?.supportLevels[0]?.price ?? round2(currentPrice - atr * 1.15);
-    const nearestResist = technicals?.resistanceLevels[0]?.price ?? round2(currentPrice + atr * 1.25);
+  const atr = technicals?.atr14;
+  const nearestSupport = technicals?.supportLevels[0]?.price;
+  const nearestResist = technicals?.resistanceLevels[0]?.price;
+  if (currentPrice !== null && currentPrice > 0 && atr && atr>0 && nearestSupport && nearestResist &&
+      nearestSupport<currentPrice && nearestResist>currentPrice && currentPrice>atr*2.1 && input.dailyBars.length>=20) {
     const hardStop = round2(Math.min(nearestSupport * 0.985, currentPrice - atr * 1.35));
 
     const bullLow = round2(Math.max(nearestResist, currentPrice + atr * 1.1));
-    const bullHigh = round2(currentPrice + atr * 2.4);
+    const bullHigh = Math.max(bullLow,round2(currentPrice + atr * 2.4));
     const bullRisk = Math.max(0.01, currentPrice - hardStop);
     const bullMidReward = (bullLow + bullHigh) / 2 - currentPrice;
 
@@ -796,7 +804,7 @@ export function computeStockFullDiagnosis(
     const baseHigh = round2(Math.max(currentPrice + atr * 0.6, nearestResist * 0.995));
 
     const bearHigh = round2(Math.min(currentPrice - atr * 0.6, nearestSupport));
-    const bearLow = round2(Math.max(0.01, currentPrice - atr * 2.1));
+    const bearLow = Math.min(bearHigh,round2(Math.max(0.01, currentPrice - atr * 2.1)));
 
     predictiveScenarios.push(
       {
@@ -858,9 +866,8 @@ export function computeStockFullDiagnosis(
     riskRedlines.push(`排雷红线：${lm.title}（${lm.detail}）`);
   }
   if (riskRedlines.length === 0) {
-    riskRedlines.push(
-      `遵循 2026 风控纪律：单票上限 ≤ ${sectorStanding.singleStockCapPct ?? 15}%，短打严守 3–5 交易日时效窗，跌破硬止损线即离场。`,
-    );
+    riskRedlines.push(sectorStanding.singleStockCapPct==null
+      ? '缺少单票风险限额，需独立风控核验。' : `板块研究参考上限 ${sectorStanding.singleStockCapPct}%，需独立风控核验。`);
   }
 
   const nextDayWatchChecklist: string[] = [];
@@ -892,6 +899,9 @@ export function computeStockFullDiagnosis(
   if (input.stStatus !== 'NORMAL' || highLandmines.length > 0 || sectorStanding.oversoldRejectedByHeavyLimitDown) {
     overallRegimeLabel = '高危排雷·主动规避';
     actionablePosture = '触发硬性排雷或巨量跌停压顶警示，严禁博弈反弹，优先保护本金。';
+  } else if (compositeScore===null) {
+    overallRegimeLabel='证据不足 · 暂停综合判断';
+    actionablePosture='需至少 20 根前复权日线及另一项有效维度。';
   } else if ((compositeScore ?? 0) >= 70 && (sectorStanding.sectorTier === '主流' || sectorStanding.sectorTier === '次主流')) {
     overallRegimeLabel = '多维共振·主线强势观察';
     actionablePosture = `处于「${sectorStanding.sectorTier}」主线且技术/筹码占优，按双环总仓带与单票上限（≤${
@@ -906,6 +916,7 @@ export function computeStockFullDiagnosis(
   }
 
   const dataCoverageNotes: string[] = [];
+  if(!predictiveScenarios.length)dataCoverageNotes.push('缺少完整 20 日窗口、有效 ATR14 或双侧支撑压力，不生成情景区间。');
   if (!technicals) dataCoverageNotes.push('缺少 ≥5 日前复权 K 线，请在行情终端同步日线');
   if (!input.marketSnapshot) dataCoverageNotes.push('未同步全市场 109 行业与双环快照');
   if (input.financials.length === 0) dataCoverageNotes.push('未同步东方财富三表，DCF/Reverse DCF 暂不可用');

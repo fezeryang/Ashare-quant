@@ -1,6 +1,8 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { Loader2, Search, Star } from 'lucide-react';
 import type { WatchlistInstrument } from '../domain/types';
+import {quoteStamp,useDirectoryScope} from './MarketFeedStatus';
+import {useLiveMarket} from './useLiveMarket';
 
 interface StockSearchBarProps {
   /** Called when a stock is selected or submitted. */
@@ -69,7 +71,18 @@ export const StockSearchBar: React.FC<StockSearchBarProps> = ({
   const [query, setQuery] = useState(clearOnSelect ? '' : selectedSymbol ?? '');
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [results, setResults] = useState<WatchlistInstrument[]>([]);
+  const [rows, setResults] = useState<WatchlistInstrument[]>([]);
+  const scope=useDirectoryScope();
+  const closed=scope.startsWith('close/');
+  const searchKey=scope+'|'+query.trim();
+  const [loadedKey,setLoadedKey]=useState('');
+  const matched=loadedKey===searchKey?rows:[];
+  const feed=useLiveMarket(open&&!closed?matched.map(i=>i.symbol).join(','):'');
+  const quotes=new Map(feed.error?[]:feed.packet?.quotes.map(q=>[q.symbol,q]));
+  const results=closed?matched:matched.map(item=>{
+    const tick=quotes.get(item.symbol);
+    return {...item,latestPrice:tick?.lastPrice??null,changePct:tick?.changePct??null,latestUpdatedAt:tick?.eventTime??null};
+  });
   const [activeIndex, setActiveIndex] = useState(0);
   const [totalCached, setTotalCached] = useState<number | null>(null);
   const [starringSymbol, setStarringSymbol] = useState<string | null>(null);
@@ -91,11 +104,12 @@ export const StockSearchBar: React.FC<StockSearchBarProps> = ({
     return () => document.removeEventListener('mousedown', handlePointerDown);
   }, []);
 
-  // Debounced server-side broker search (SQLite + Tencent Smartbox + bare code fallback)
+  // Search the local directory. Intraday prices come from the current shared batch.
   useEffect(() => {
     if (!open) return;
 
     const controller = new AbortController();
+    setLoading(true);
     const trimmed = query.trim();
     const delayMs = trimmed.length === 0 ? 0 : 180;
 
@@ -106,13 +120,15 @@ export const StockSearchBar: React.FC<StockSearchBarProps> = ({
           `/api/terminal/search?q=${encodeURIComponent(trimmed)}&limit=20`,
           { signal: controller.signal },
         );
-        if (!res.ok) return;
+        if (!res.ok) throw Error();
         const data = (await res.json()) as SearchApiResponse;
+        if(controller.signal.aborted)return;
+        setLoadedKey(searchKey);
         setResults(data.results ?? []);
         setTotalCached(data.totalCachedInstruments ?? null);
         setActiveIndex(0);
       } catch {
-        // ignore aborted or transient error
+        if(!controller.signal.aborted)setResults([]);
       } finally {
         if (!controller.signal.aborted) {
           setLoading(false);
@@ -124,7 +140,7 @@ export const StockSearchBar: React.FC<StockSearchBarProps> = ({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [query, open]);
+  }, [query, open,searchKey]);
 
   const commitSelection = (inst: WatchlistInstrument) => {
     onSelectSymbol(inst.symbol, inst);
@@ -298,9 +314,10 @@ export const StockSearchBar: React.FC<StockSearchBarProps> = ({
                     </div>
 
                     <div className="flex shrink-0 items-center gap-2">
-                      {inst.latestPrice !== null && (
-                        <div className="text-right font-mono tabular-nums">
+                      {inst.latestPrice===null ? <span className="text-xs text-slate-500 dark:text-slate-400" title={feed.error||'缺少有效报价'}>{feed.pending&&!closed?'…':'—'}</span> : (
+                        <div className="text-right font-mono tabular-nums" title={quoteStamp(inst.latestUpdatedAt)}>
                           <div className="font-medium text-slate-900 dark:text-slate-100">
+                            <small className="mr-1 text-slate-500 dark:text-slate-400">{closed?'收盘':quoteStamp(inst.latestUpdatedAt).slice(-8)}</small>
                             {inst.latestPrice.toFixed(2)}
                           </div>
                           {inst.changePct !== null && (
