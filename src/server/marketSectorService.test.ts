@@ -80,8 +80,108 @@ test('marketSectorService persists snapshots, runs DeepSeek market/sector regime
                       laggardWarningNote: '五粮液(000858.SZ) 破位放量下杀 -5.67%。',
                       actionableWatchTrigger: '观察次日二线标的能否止跌企稳。',
                       keySymbols: ['600519.SH', '000858.SZ'],
+                      dimensionScores: [
+                        { dimension: '资金承接度', score: 62, verdict: '核心权重放量承接，二线失血', evidenceMetric: '极差 9.97%' },
+                        { dimension: '趋势持续性', score: 58, verdict: '龙头走强但整体分化', evidenceMetric: '茅台 +4.3%' },
+                      ],
+                      stockVerdicts: [
+                        {
+                          symbol: '600519.SH',
+                          name: '贵州茅台',
+                          aiRole: '真龙核心',
+                          conviction: 76,
+                          riskLevel: 35,
+                          actionBias: '重点跟踪',
+                          keyLevelNote: '守住 1515 阳线开盘位',
+                          oneLineThesis: '放量主升 +4.30% 支撑板块核心锚。',
+                        },
+                        {
+                          symbol: '000858.SZ',
+                          name: '五粮液',
+                          aiRole: '派发排雷',
+                          conviction: 28,
+                          riskLevel: 82,
+                          actionBias: '严格规避',
+                          keyLevelNote: '放量破位 -5.67% 未现企稳信号',
+                          oneLineThesis: '放量杀跌，严防左侧接飞刀。',
+                        },
+                      ],
+                      scenarioTriggers: [
+                        {
+                          scenarioType: 'CONTINUATION',
+                          title: '龙头延续带动修复',
+                          probabilityPct: 45,
+                          triggerCondition: '二线标的缩量止跌且茅台维持均线上方',
+                          actionPlan: '观察低位承接不追高',
+                          invalidationLine: '龙头跌破前日阳线半分位',
+                          suggestedExposurePct: 40,
+                          watchSymbols: ['600519.SH'],
+                        },
+                        {
+                          scenarioType: 'INVALIDATION_RISK',
+                          title: '二线补跌拖累龙头',
+                          probabilityPct: 55,
+                          triggerCondition: '五粮液续跌超 3% 引发板块普跌',
+                          actionPlan: '控仓观望严防补跌',
+                          invalidationLine: '板块上涨率低于 30%',
+                          suggestedExposurePct: 10,
+                          watchSymbols: ['000858.SZ'],
+                        },
+                      ],
                     },
                   ],
+                  visualBoard: {
+                    marketRegimeLabel: '权重分化·去弱留强',
+                    marketExposureCapPct: 40,
+                    macroDimensions: [
+                      { dimension: '资金承接度', score: 64, verdict: '大权重承接良好', evidenceMetric: '茅台成交 86.6亿' },
+                      { dimension: '筹码安全度', score: 42, verdict: '内部极差偏大需排雷', evidenceMetric: '极差 9.97%' },
+                    ],
+                    capitalRotationFlows: [
+                      {
+                        fromLabel: '二线白酒',
+                        toLabel: '核心权重锚',
+                        targetSector: '白酒/消费',
+                        strength: 4,
+                        flowNature: '防御避险切换',
+                        evidence: '茅台 +4.3% vs 五粮液 -5.67%',
+                      },
+                    ],
+                    actionScenarios: [
+                      {
+                        scenarioType: 'DIVERGENCE_ROTATION',
+                        title: '继续缩容抱团',
+                        probabilityPct: 60,
+                        triggerCondition: '核心权重维持强承接',
+                        actionPlan: '去弱留强严控总仓',
+                        invalidationLine: '大权重补跌翻绿',
+                        suggestedExposurePct: 35,
+                        watchSymbols: ['600519.SH'],
+                      },
+                      {
+                        scenarioType: 'INVALIDATION_RISK',
+                        title: '分化扩大退潮',
+                        probabilityPct: 40,
+                        triggerCondition: '跌停或大跌家数扩散',
+                        actionPlan: '防守减仓',
+                        invalidationLine: '尾端跌幅恶化',
+                        suggestedExposurePct: 10,
+                        watchSymbols: [],
+                      },
+                    ],
+                    riskMatrix: [
+                      {
+                        title: '权重掩盖内部走弱',
+                        category: '指数虚强',
+                        severity: 'HIGH',
+                        probabilityPct: 70,
+                        impactScore: 78,
+                        triggerSignal: '加权远强于等权且二线放量破位',
+                        mitigationAction: '严禁盲目抄底破位后排股',
+                        affectedSectors: ['白酒/消费'],
+                      },
+                    ],
+                  },
                   contrarianWarnings: [
                     '警惕单一大权重拉抬掩盖板块内部大面积走弱。',
                     '切勿在放量破位下跌首日盲目左侧接飞刀。',
@@ -118,6 +218,13 @@ test('marketSectorService persists snapshots, runs DeepSeek market/sector regime
 
     assert.equal(record.focusSector, '白酒/消费');
     assert.equal(record.sectorTacticalCards.length, 1);
+    assert.equal(record.sectorTacticalCards[0].dimensionScores?.length, 2);
+    assert.equal(record.sectorTacticalCards[0].stockVerdicts?.length, 2);
+    assert.equal(record.sectorTacticalCards[0].scenarioTriggers?.length, 2);
+    assert.ok(record.visualBoard);
+    assert.equal(record.visualBoard.marketExposureCapPct, 40);
+    assert.equal(record.visualBoard.capitalRotationFlows.length, 1);
+    assert.equal(record.visualBoard.riskMatrix.length, 1);
     assert.equal(record.contrarianWarnings.length, 2);
     assert.ok((record.dualFeedbackDiagnosis ?? '').includes('追涨环'));
     assert.equal(record.modernAdaptationNotes?.length, 2);
@@ -128,6 +235,85 @@ test('marketSectorService persists snapshots, runs DeepSeek market/sector regime
     assert.equal(reloaded.length, 1);
     assert.equal(reloaded[0].analysisId, record.analysisId);
     assert.equal(reloaded[0].modernAdaptationNotes?.length, 2);
+    assert.equal(reloaded[0].visualBoard?.riskMatrix[0].category, '指数虚强');
+    assert.equal(reloaded[0].sectorTacticalCards[0].stockVerdicts?.[0].aiRole, '真龙核心');
+
+    // 3. Streaming CoT delta + automatic 503 retry recovery
+    const { resetLlmResilienceForTests } = await import('./aiHarnessService.ts');
+    resetLlmResilienceForTests();
+    let attemptNum = 0;
+    const encoder = new TextEncoder();
+    const streamingRetryFetch: typeof fetch = async (url) => {
+      if (!String(url).includes('chat/completions')) {
+        return new Response(JSON.stringify({}), { status: 404 });
+      }
+      attemptNum += 1;
+      if (attemptNum === 1) {
+        return new Response(JSON.stringify({ error: { message: 'busy 503' } }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      const sseBody = new ReadableStream<Uint8Array>({
+        start(ctrl) {
+          ctrl.enqueue(
+            encoder.encode(
+              'data: {"choices":[{"delta":{"reasoning_content":"第一段思维链：观察白酒分化幅度；"}}]}\n\n',
+            ),
+          );
+          ctrl.enqueue(
+            encoder.encode(
+              'data: {"choices":[{"delta":{"reasoning_content":"第二段思维链：贵州茅台领涨五粮液承压。"}}]}\n\n',
+            ),
+          );
+          ctrl.enqueue(
+            encoder.encode(
+              `data: {"choices":[{"delta":{"content":${JSON.stringify(
+                JSON.stringify({
+                  broadMarketVerdict: '重试后成功流式输出的大盘结构总论。',
+                  styleAndLiquidityDiagnosis: '权重偏强，量能平稳。',
+                  leadingRiseStateSummary: '权重支撑，局部活跃。',
+                  leadingFallStateSummary: '二线标的承压。',
+                  positionAndRotationDiscipline: '控仓去弱留强。',
+                  sectorTacticalCards: [],
+                  contrarianWarnings: ['谨防权重掩盖二线走弱', '勿左侧接飞刀'],
+                  answerMarkdown: '### 流式恢复研判\n\n完成流式思考输出。',
+                }),
+              )}}}],"usage":{"prompt_tokens":300,"completion_tokens":120,"total_tokens":420}}\n\n`,
+            ),
+          );
+          ctrl.enqueue(encoder.encode('data: [DONE]\n\n'));
+          ctrl.close();
+        },
+      });
+      return new Response(sseBody, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+      });
+    };
+
+    const collectedThinkingDeltas: string[] = [];
+    const collectedPhases: string[] = [];
+    const streamRecord = await runDeepSeekMarketSectorAnalysis(
+      store,
+      {
+        focusSector: '白酒/消费',
+        question: '验证流式思维链与瞬态503重试恢复',
+      },
+      {
+        fetchImpl: streamingRetryFetch,
+        resilience: { retryBaseDelayMs: 12 },
+        onProgress: (ev) => {
+          if (ev.thinkingDelta) collectedThinkingDeltas.push(ev.thinkingDelta);
+          if (ev.resilience?.phase) collectedPhases.push(ev.resilience.phase);
+        },
+      },
+    );
+    assert.equal(attemptNum, 2);
+    assert.ok(collectedThinkingDeltas.join('').includes('第一段思维链'));
+    assert.ok(collectedThinkingDeltas.join('').includes('第二段思维链'));
+    assert.ok(collectedPhases.includes('RETRY_WAIT'));
+    assert.ok(streamRecord.reasoningSummary?.includes('第一段思维链'));
   } finally {
     if (prevKey === undefined) delete process.env.DEEPSEEK_API_KEY;
     else process.env.DEEPSEEK_API_KEY = prevKey;

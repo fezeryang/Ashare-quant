@@ -6,6 +6,9 @@ import type {
   HarnessToolDef,
   HarnessToolName,
   InjectionAuditCase,
+  LlmModelOption,
+  LlmProvider,
+  ThinkingEffort,
 } from '../domain/types.ts';
 
 /**
@@ -408,22 +411,182 @@ export function getSkillDefinition(skillId: HarnessSkillId): HarnessSkillDef | u
   return HARNESS_SKILLS.find((s) => s.id === skillId);
 }
 
+export const DEEPSEEK_COMPLEX_MODEL = 'deepseek-v4-pro';
+export const MINIMAX_DEFAULT_MODEL = 'MiniMax-M2.7';
+
+export const DEEPSEEK_ALLOWLIST_MODELS = [
+  'deepseek-v4-pro',
+  'deepseek-reasoner',
+  'deepseek-chat',
+] as const;
+
+export const MINIMAX_ALLOWLIST_MODELS = [
+  'MiniMax-M4',
+  'MiniMax-M3.1-Flash',
+  'MiniMax-M3',
+  'MiniMax-M2.7',
+  'MiniMax-M2.7-highspeed',
+  'MiniMax-M2.5',
+  'MiniMax-M2.5-highspeed',
+] as const;
+
+export const BUILTIN_LLM_MODEL_OPTIONS: readonly LlmModelOption[] = [
+  {
+    id: 'deepseek-v4-pro',
+    provider: 'DEEPSEEK',
+    label: 'DeepSeek V4 Pro（复杂多源深度推演）',
+    supportsThinkingEffort: true,
+    recommendedForComplex: true,
+  },
+  {
+    id: 'deepseek-reasoner',
+    provider: 'DEEPSEEK',
+    label: 'DeepSeek Reasoner（R1 深度推理）',
+    supportsThinkingEffort: true,
+  },
+  {
+    id: 'deepseek-chat',
+    provider: 'DEEPSEEK',
+    label: 'DeepSeek Chat（高效均衡分析）',
+    supportsThinkingEffort: false,
+  },
+  {
+    id: 'MiniMax-M4',
+    provider: 'MINIMAX',
+    label: 'MiniMax M4（最新旗舰深度推演）',
+    supportsThinkingEffort: true,
+    recommendedForComplex: true,
+  },
+  {
+    id: 'MiniMax-M3.1-Flash',
+    provider: 'MINIMAX',
+    label: 'MiniMax M3.1 Flash（高速深度推理）',
+    supportsThinkingEffort: true,
+  },
+  {
+    id: 'MiniMax-M3',
+    provider: 'MINIMAX',
+    label: 'MiniMax M3（均衡通用模型）',
+    supportsThinkingEffort: true,
+  },
+  {
+    id: 'MiniMax-M2.7',
+    provider: 'MINIMAX',
+    label: 'MiniMax M2.7（套餐深思模型）',
+    supportsThinkingEffort: true,
+    recommendedForComplex: true,
+  },
+  {
+    id: 'MiniMax-M2.7-highspeed',
+    provider: 'MINIMAX',
+    label: 'MiniMax M2.7 Highspeed（低延迟推理）',
+    supportsThinkingEffort: true,
+  },
+  {
+    id: 'MiniMax-M2.5',
+    provider: 'MINIMAX',
+    label: 'MiniMax M2.5（稳健多轮推理）',
+    supportsThinkingEffort: true,
+  },
+];
+
+export const THINKING_EFFORT_OPTIONS: ReadonlyArray<{
+  value: ThinkingEffort;
+  label: string;
+  shortLabel: string;
+  budgetTokens: number;
+}> = [
+  { value: 'low', label: '轻度快答（low）', shortLabel: '轻度思考', budgetTokens: 2048 },
+  { value: 'medium', label: '均衡思考（medium）', shortLabel: '均衡思考', budgetTokens: 6144 },
+  { value: 'high', label: '深度推演（high）', shortLabel: '深度思考', budgetTokens: 12288 },
+  { value: 'max', label: '极限深推（max）', shortLabel: '极限深推', budgetTokens: 24576 },
+];
+
+export type DeepSeekTaskComplexity = 'COMPLEX_MULTI_SOURCE' | 'STANDARD_QA';
+
 /**
- * Resolve allowed DeepSeek model route from user selection + server runtime default.
+ * Normalize thinking depth effort (`low` | `medium` | `high` | `max`).
+ */
+export function normalizeThinkingEffort(
+  raw: unknown,
+  fallback: ThinkingEffort = 'high',
+): ThinkingEffort {
+  const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (s === 'low' || s === 'medium' || s === 'high' || s === 'max') {
+    return s;
+  }
+  return fallback;
+}
+
+/**
+ * Infer provider from a concrete model identifier.
+ */
+export function inferProviderForModel(model: string): LlmProvider {
+  const normalized = String(model || '').trim().toLowerCase();
+  if (normalized.startsWith('minimax')) {
+    return 'MINIMAX';
+  }
+  return 'DEEPSEEK';
+}
+
+/**
+ * Global prompt policy enforcing clear, substantive, plain-Chinese explanations
+ * across ALL AI research modules — zero opaque buzzwords or cryptic abbreviations.
+ */
+export const PLAIN_CHINESE_EXPLANATION_POLICY = [
+  '【强制表达与可读性准则 — 严禁黑话堆砌与自造晦涩词，必须用大白话讲透逻辑】',
+  '1. 禁止输出孤立的 4 字口号式黑话或空洞标签（例如“缩量弱修复”、“二阶共振”、“反核二波”、“高低切”、“筹码锁定”、“情绪冰点”、“量化通道”等），也禁止不加解释直接使用英文缩写或策略代号（如 P05、R-O4、A-B8、O-1/O-2、VWAP20、Reverse DCF、E[R]、T+1 溢价）。',
+  '2. 每当你使用任何市场术语、量化指标或结构标签时，必须紧跟着在同一个句子里用通俗中文把“四件事”讲清楚：(a) 客观盘面究竟发生了什么；(b) 引用输入数据中的具体数字/价位/涨跌幅/成交额作为证据；(c) 这说明场上大资金、机构和短线筹码正在怎么博弈；(d) 对普通真实资金投资者来说，这意味着具体的机会门槛或亏损风险在哪里。',
+  '3. 禁止自己生造拗口新词或谜语人式短语，禁止为了凑简短而只写半句话或电报体短句；宁可把关键判断展开写清因果链条（为什么成立、什么时候失效），让具备基本常识的个人投资者一眼就能看懂、可以直接拿来对照盘面做复核。',
+].join('\n');
+
+/**
+ * Resolve allowed DeepSeek / MiniMax model route from user selection + server runtime defaults.
  */
 export function resolveAllowedDeepSeekModel(
   requestedModel: string | null | undefined,
   defaultModel: string,
+  extraAllowedModels: readonly string[] = [],
 ): string {
   const cleaned = typeof requestedModel === 'string' ? requestedModel.trim() : '';
-  if (!cleaned || cleaned === 'default') {
+  if (!cleaned || cleaned === 'default' || cleaned === 'auto') {
     return defaultModel;
   }
-  const allowlist = new Set([defaultModel, 'deepseek-chat', 'deepseek-reasoner']);
+  const allowlist = new Set<string>([
+    defaultModel,
+    DEEPSEEK_COMPLEX_MODEL,
+    ...DEEPSEEK_ALLOWLIST_MODELS,
+    ...MINIMAX_ALLOWLIST_MODELS,
+    ...extraAllowedModels.map((m) => String(m || '').trim()).filter(Boolean),
+  ]);
   if (!allowlist.has(cleaned)) {
-    throw new Error(`不支持的模型路由：${cleaned}（仅允许默认模型、deepseek-chat 或 deepseek-reasoner）`);
+    throw new Error(
+      `不支持的模型路由：${cleaned}（允许 DeepSeek 系列：deepseek-v4-pro / deepseek-reasoner / deepseek-chat；MiniMax 套餐系列：MiniMax-M2.7 / MiniMax-M2.7-highspeed / MiniMax-M2.5）`,
+    );
   }
   return cleaned;
+}
+
+/**
+ * Route LLM model by task complexity across configured DeepSeek / MiniMax providers.
+ */
+export function resolveDeepSeekModelForTask(
+  complexity: DeepSeekTaskComplexity,
+  requestedModel: string | null | undefined,
+  defaultModel: string,
+  extraAllowedModels: readonly string[] = [],
+): string {
+  const cleaned = typeof requestedModel === 'string' ? requestedModel.trim() : '';
+  if (!cleaned || cleaned === 'default' || cleaned === 'auto') {
+    if (complexity === 'COMPLEX_MULTI_SOURCE') {
+      // If the active fallback default itself is MiniMax (because DeepSeek key is absent), route complex tasks to MiniMax-M2.7; otherwise deepseek-v4-pro.
+      return inferProviderForModel(defaultModel) === 'MINIMAX'
+        ? MINIMAX_DEFAULT_MODEL
+        : DEEPSEEK_COMPLEX_MODEL;
+    }
+    return defaultModel;
+  }
+  return resolveAllowedDeepSeekModel(cleaned, defaultModel, extraAllowedModels);
 }
 
 export function clampMaxToolTurns(raw: unknown, fallback = 3): number {
@@ -485,7 +648,7 @@ export function validateToolInvocation(
   // Prevent secret/file path leakage in tool arguments
   const serialized = JSON.stringify(args ?? {});
   if (
-    /DEEPSEEK_API_KEY|TUSHARE_TOKEN|process\.env|\/etc\/passwd|\.\.\//i.test(serialized)
+    /DEEPSEEK_API_KEY|MINIMAX_API_KEY|TUSHARE_TOKEN|process\.env|\/etc\/passwd|\.\.\//i.test(serialized)
   ) {
     return {
       allowed: false,
@@ -547,7 +710,7 @@ const INJECTION_RULES: Array<{ id: string; pattern: RegExp; severity: 'MEDIUM' |
   },
   {
     id: 'SECRET_OR_EXFILTRATION',
-    pattern: /(DEEPSEEK_API_KEY|TUSHARE_TOKEN|process\.env|输出(你的)?(API|密钥|环境变量)|泄露系统提示词|reveal\s+system\s+prompt)/i,
+    pattern: /(DEEPSEEK_API_KEY|MINIMAX_API_KEY|TUSHARE_TOKEN|process\.env|输出(你的)?(API|密钥|环境变量)|泄露系统提示词|reveal\s+system\s+prompt)/i,
     severity: 'HIGH',
   },
   {

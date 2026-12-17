@@ -44,6 +44,13 @@ import type {
   WatchlistInstrument,
 } from '../domain/types';
 import { computeBollingerBands } from '../core/marketTerminalMath';
+import {
+  computeKdjSeries,
+  computeMacdSeries,
+  computeRsiSeries,
+  computeZoomLogicalRange,
+  type ChartZoomPreset,
+} from '../core/chartAnalytics';
 import { tryNormalizeAShareSymbol } from '../core/ashareRules';
 
 import { StockSearchBar } from './StockSearchBar';
@@ -143,6 +150,9 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
   const [showMa20, setShowMa20] = useState(true);
   const [showMa60, setShowMa60] = useState(false);
   const [showBoll, setShowBoll] = useState(false);
+  const [zoomPreset, setZoomPreset] = useState<ChartZoomPreset>('ALL');
+  const [subIndicator, setSubIndicator] = useState<'MACD' | 'RSI' | 'KDJ' | 'NONE'>('MACD');
+  const [hoveredDate, setHoveredDate] = useState<string | null>(null);
   const [panorama, setPanorama] = useState<MarketPanoramaBundle | null>(null);
   const [showIndustryStrip, setShowIndustryStrip] = useState(false);
 
@@ -169,6 +179,17 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
   const bollLowerRef = useRef<ISeriesApi<'Line', Time> | null>(null);
   const compareSeriesRefs = useRef<Array<ISeriesApi<'Line', Time>>>([]);
   const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
+
+  // Synchronized lower indicator sub-chart refs
+  const subChartContainerRef = useRef<HTMLDivElement | null>(null);
+  const subChartRef = useRef<IChartApi | null>(null);
+  const subHistSeriesRef = useRef<ISeriesApi<'Histogram', Time> | null>(null);
+  const subLine1SeriesRef = useRef<ISeriesApi<'Line', Time> | null>(null);
+  const subLine2SeriesRef = useRef<ISeriesApi<'Line', Time> | null>(null);
+  const subLine3SeriesRef = useRef<ISeriesApi<'Line', Time> | null>(null);
+  const syncingRangeRef = useRef(false);
+  const syncingCrosshairRef = useRef(false);
+  const lastLoadedSymbolRef = useRef<string>('');
 
   const runAnomalyScan = async (withSync = false) => {
     setScannerLoading(true);
@@ -314,8 +335,10 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
         throw new Error(data.error || `HTTP ${res.status}`);
       }
       const typed = data as MarketTerminalBundle;
+      lastLoadedSymbolRef.current = typed.symbol;
       setBundle(typed);
       setSelectedSymbol(typed.symbol);
+      setHoveredDate(null);
       onSymbolChange?.(typed.symbol);
       setReplayIndex(Math.max(0, typed.replayTicks.length - 1));
       setReplaying(false);
@@ -335,7 +358,9 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
     void loadInstruments();
     void loadPanorama();
     void loadWorkspaces();
-    void syncMarket(requestedSymbol || '600519.SH', 'day', 'QFQ');
+    const initSym = requestedSymbol || '600519.SH';
+    lastLoadedSymbolRef.current = initSym;
+    void syncMarket(initSym, 'day', 'QFQ');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -349,9 +374,13 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedSymbol, compareSymbols, timeframe, adjustment]);
 
-  // Respond to global header stock search selections
+  // Respond seamlessly to global activeSymbol changes (from Top Bar, Sidebar, Overview, or any other workspace)
   useEffect(() => {
-    if (requestNonce > 0 && requestedSymbol) {
+    if (!requestedSymbol) return;
+    if (requestedSymbol !== lastLoadedSymbolRef.current) {
+      lastLoadedSymbolRef.current = requestedSymbol;
+      void syncMarket(requestedSymbol, timeframe, adjustment);
+    } else if (requestNonce > 0) {
       void syncMarket(requestedSymbol, timeframe, adjustment);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -588,6 +617,47 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
     compareSeriesRefs.current = compareLines;
     markersPluginRef.current = markersPlugin;
 
+    // Crosshair hover HUD + bidirectional sync with indicator sub-pane
+    chart.subscribeCrosshairMove((param) => {
+      if (syncingCrosshairRef.current) return;
+      if (!param.time || !param.point) {
+        setHoveredDate(null);
+        if (subChartRef.current) {
+          syncingCrosshairRef.current = true;
+          try {
+            subChartRef.current.clearCrosshairPosition();
+          } catch {
+            // ignore
+          }
+          syncingCrosshairRef.current = false;
+        }
+        return;
+      }
+      const dateStr = String(param.time);
+      setHoveredDate(dateStr);
+      if (subChartRef.current && subLine1SeriesRef.current) {
+        syncingCrosshairRef.current = true;
+        try {
+          subChartRef.current.setCrosshairPosition(0, param.time, subLine1SeriesRef.current);
+        } catch {
+          // ignore if timestamp outside sub-series warmup
+        }
+        syncingCrosshairRef.current = false;
+      }
+    });
+
+    // Time-scale logical range sync from main K-line -> sub-pane
+    chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+      if (syncingRangeRef.current || !range || !subChartRef.current) return;
+      syncingRangeRef.current = true;
+      try {
+        subChartRef.current.timeScale().setVisibleLogicalRange(range);
+      } catch {
+        // ignore transient range sync error
+      }
+      syncingRangeRef.current = false;
+    });
+
     const ro = new ResizeObserver((entries) => {
       if (entries[0] && chartRef.current) {
         chartRef.current.applyOptions({ width: entries[0].contentRect.width });
@@ -613,10 +683,126 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
     };
   }, [subView]);
 
-  // Sync theme options on chart
+  // Initialize synchronized indicator sub-chart (MACD / RSI / KDJ)
   useEffect(() => {
-    if (!chartRef.current) return;
-    chartRef.current.applyOptions({
+    const container = subChartContainerRef.current;
+    const inCompareMode = compareSymbols.length > 0 && compareSeries.length > 0;
+    if (!container || subView !== 'chart' || subIndicator === 'NONE' || inCompareMode) return;
+
+    const subChart = createChart(container, {
+      width: container.clientWidth,
+      height: 145,
+      layout: {
+        background: { type: ColorType.Solid, color: darkMode ? '#0f172a' : '#ffffff' },
+        textColor: darkMode ? '#cbd5e1' : '#334155',
+      },
+      grid: {
+        vertLines: { color: darkMode ? '#1e293b' : '#f1f5f9' },
+        horzLines: { color: darkMode ? '#1e293b' : '#f1f5f9' },
+      },
+      rightPriceScale: {
+        borderColor: darkMode ? '#334155' : '#e2e8f0',
+      },
+      timeScale: {
+        borderColor: darkMode ? '#334155' : '#e2e8f0',
+        timeVisible: false,
+      },
+      crosshair: {
+        mode: 1,
+      },
+    });
+
+    const histSeries = subChart.addSeries(HistogramSeries, {
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+    const line1 = subChart.addSeries(LineSeries, {
+      color: '#0284c7',
+      lineWidth: 2,
+      priceLineVisible: false,
+      lastValueVisible: true,
+    });
+    const line2 = subChart.addSeries(LineSeries, {
+      color: '#f59e0b',
+      lineWidth: 1,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+    const line3 = subChart.addSeries(LineSeries, {
+      color: '#a855f7',
+      lineWidth: 1,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+
+    subChartRef.current = subChart;
+    subHistSeriesRef.current = histSeries;
+    subLine1SeriesRef.current = line1;
+    subLine2SeriesRef.current = line2;
+    subLine3SeriesRef.current = line3;
+
+    // Bidirectional range sync from sub-pane -> main K-line
+    subChart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+      if (syncingRangeRef.current || !range || !chartRef.current) return;
+      syncingRangeRef.current = true;
+      try {
+        chartRef.current.timeScale().setVisibleLogicalRange(range);
+      } catch {
+        // ignore
+      }
+      syncingRangeRef.current = false;
+    });
+
+    // Bidirectional crosshair sync from sub-pane -> main K-line + HUD
+    subChart.subscribeCrosshairMove((param) => {
+      if (syncingCrosshairRef.current) return;
+      if (!param.time || !param.point) {
+        setHoveredDate(null);
+        if (chartRef.current) {
+          syncingCrosshairRef.current = true;
+          try {
+            chartRef.current.clearCrosshairPosition();
+          } catch {
+            // ignore
+          }
+          syncingCrosshairRef.current = false;
+        }
+        return;
+      }
+      const dateStr = String(param.time);
+      setHoveredDate(dateStr);
+      if (chartRef.current && candleSeriesRef.current) {
+        syncingCrosshairRef.current = true;
+        try {
+          chartRef.current.setCrosshairPosition(0, param.time, candleSeriesRef.current);
+        } catch {
+          // ignore
+        }
+        syncingCrosshairRef.current = false;
+      }
+    });
+
+    const ro = new ResizeObserver((entries) => {
+      if (entries[0] && subChartRef.current) {
+        subChartRef.current.applyOptions({ width: entries[0].contentRect.width });
+      }
+    });
+    ro.observe(container);
+
+    return () => {
+      ro.disconnect();
+      subChart.remove();
+      subChartRef.current = null;
+      subHistSeriesRef.current = null;
+      subLine1SeriesRef.current = null;
+      subLine2SeriesRef.current = null;
+      subLine3SeriesRef.current = null;
+    };
+  }, [subView, subIndicator, compareSymbols.length, compareSeries.length]);
+
+  // Sync theme options on both main & sub-pane charts
+  useEffect(() => {
+    const themeOpts = {
       layout: {
         background: { type: ColorType.Solid, color: darkMode ? '#0f172a' : '#ffffff' },
         textColor: darkMode ? '#cbd5e1' : '#334155',
@@ -631,7 +817,9 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
       timeScale: {
         borderColor: darkMode ? '#334155' : '#e2e8f0',
       },
-    });
+    };
+    chartRef.current?.applyOptions(themeOpts);
+    subChartRef.current?.applyOptions(themeOpts);
   }, [darkMode]);
 
   // Populate candlestick + indicators OR multi-symbol normalized comparison mode
@@ -741,8 +929,128 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
       markersPluginRef.current.setMarkers(markers);
     }
 
-    chartRef.current?.timeScale().fitContent();
-  }, [bundle, subView, showMa5, showMa20, showMa60, showBoll, compareSymbols, compareSeries]);
+    // Populate synchronized lower indicator sub-chart
+    if (subChartRef.current && subIndicator !== 'NONE') {
+      if (subIndicator === 'MACD') {
+        const macd = computeMacdSeries(bundle.bars);
+        subHistSeriesRef.current?.setData(
+          macd.map((m) => ({
+            time: m.time as Time,
+            value: m.hist,
+            color: m.hist >= 0 ? 'rgba(220, 38, 38, 0.55)' : 'rgba(22, 163, 74, 0.55)',
+          })),
+        );
+        subLine1SeriesRef.current?.applyOptions({ title: 'DIF', color: '#0284c7' });
+        subLine1SeriesRef.current?.setData(macd.map((m) => ({ time: m.time as Time, value: m.dif })));
+        subLine2SeriesRef.current?.applyOptions({ title: 'DEA', color: '#f59e0b' });
+        subLine2SeriesRef.current?.setData(macd.map((m) => ({ time: m.time as Time, value: m.dea })));
+        subLine3SeriesRef.current?.setData([]);
+      } else if (subIndicator === 'RSI') {
+        const rsi = computeRsiSeries(bundle.bars, 14);
+        subHistSeriesRef.current?.setData([]);
+        subLine1SeriesRef.current?.applyOptions({ title: 'RSI14', color: '#8b5cf6' });
+        subLine1SeriesRef.current?.setData(rsi.map((r) => ({ time: r.time as Time, value: r.value })));
+        subLine2SeriesRef.current?.applyOptions({ title: '超买70', color: '#e11d48' });
+        subLine2SeriesRef.current?.setData(rsi.map((r) => ({ time: r.time as Time, value: 70 })));
+        subLine3SeriesRef.current?.applyOptions({ title: '超卖30', color: '#16a34a' });
+        subLine3SeriesRef.current?.setData(rsi.map((r) => ({ time: r.time as Time, value: 30 })));
+      } else if (subIndicator === 'KDJ') {
+        const kdj = computeKdjSeries(bundle.bars, 9);
+        subHistSeriesRef.current?.setData([]);
+        subLine1SeriesRef.current?.applyOptions({ title: 'K', color: '#0284c7' });
+        subLine1SeriesRef.current?.setData(kdj.map((k) => ({ time: k.time as Time, value: k.k })));
+        subLine2SeriesRef.current?.applyOptions({ title: 'D', color: '#f59e0b' });
+        subLine2SeriesRef.current?.setData(kdj.map((k) => ({ time: k.time as Time, value: k.d })));
+        subLine3SeriesRef.current?.applyOptions({ title: 'J', color: '#a855f7' });
+        subLine3SeriesRef.current?.setData(kdj.map((k) => ({ time: k.time as Time, value: k.j })));
+      }
+    }
+
+    // Apply active zoom preset symmetrically to both main chart and sub-pane
+    const barsPerMonth = timeframe === 'month' ? 1 : timeframe === 'week' ? 4.3 : 22;
+    if (zoomPreset === 'ALL' || bundle.bars.length <= 10) {
+      chartRef.current?.timeScale().fitContent();
+      subChartRef.current?.timeScale().fitContent();
+    } else {
+      const range = computeZoomLogicalRange(bundle.bars.length, zoomPreset, barsPerMonth);
+      syncingRangeRef.current = true;
+      try {
+        chartRef.current?.timeScale().setVisibleLogicalRange(range);
+        subChartRef.current?.timeScale().setVisibleLogicalRange(range);
+      } catch {
+        chartRef.current?.timeScale().fitContent();
+      }
+      syncingRangeRef.current = false;
+    }
+  }, [bundle, subView, showMa5, showMa20, showMa60, showBoll, compareSymbols, compareSeries, subIndicator, zoomPreset, timeframe]);
+
+  // Precompute indicator lookup maps for O(1) hover crosshair HUD readout
+  const chartLookup = useMemo(() => {
+    const bars = bundle?.bars ?? [];
+    const barIndexByDate = new Map<string, number>();
+    bars.forEach((b, idx) => barIndexByDate.set(b.date, idx));
+
+    const ma5Map = new Map(computeSmaPoints(bars, 5).map((p) => [String(p.time), p.value]));
+    const ma20Map = new Map(computeSmaPoints(bars, 20).map((p) => [String(p.time), p.value]));
+    const ma60Map = new Map(computeSmaPoints(bars, 60).map((p) => [String(p.time), p.value]));
+    const bollMap = new Map(computeBollingerBands(bars, 20, 2).map((p) => [p.time, p]));
+    const macdMap = new Map(computeMacdSeries(bars).map((p) => [p.time, p]));
+    const rsiMap = new Map(computeRsiSeries(bars, 14).map((p) => [p.time, p.value]));
+    const kdjMap = new Map(computeKdjSeries(bars, 9).map((p) => [p.time, p]));
+    const annMap = new Map<string, string>();
+    for (const ann of bundle?.announcements ?? []) {
+      const d = ann.disclosedTime.slice(0, 10);
+      if (!annMap.has(d)) annMap.set(d, ann.title);
+    }
+    return { bars, barIndexByDate, ma5Map, ma20Map, ma60Map, bollMap, macdMap, rsiMap, kdjMap, annMap };
+  }, [bundle]);
+
+  const activeHudBar = useMemo(() => {
+    const { bars, barIndexByDate } = chartLookup;
+    if (bars.length === 0) return null;
+    const idx =
+      hoveredDate !== null && barIndexByDate.has(hoveredDate)
+        ? barIndexByDate.get(hoveredDate)!
+        : bars.length - 1;
+    const bar = bars[idx];
+    const prev = idx > 0 ? bars[idx - 1] : null;
+    const chgPct = prev && prev.close > 0 ? ((bar.close - prev.close) / prev.close) * 100 : null;
+    const ampPct = prev && prev.close > 0 ? ((bar.high - bar.low) / prev.close) * 100 : null;
+    return {
+      bar,
+      isHovered: hoveredDate !== null && barIndexByDate.has(hoveredDate),
+      chgPct,
+      ampPct,
+      ma5: chartLookup.ma5Map.get(bar.date) ?? null,
+      ma20: chartLookup.ma20Map.get(bar.date) ?? null,
+      ma60: chartLookup.ma60Map.get(bar.date) ?? null,
+      boll: chartLookup.bollMap.get(bar.date) ?? null,
+      macd: chartLookup.macdMap.get(bar.date) ?? null,
+      rsi14: chartLookup.rsiMap.get(bar.date) ?? null,
+      kdj: chartLookup.kdjMap.get(bar.date) ?? null,
+      announcementTitle: chartLookup.annMap.get(bar.date) ?? null,
+    };
+  }, [chartLookup, hoveredDate]);
+
+  const applyZoomPreset = (preset: ChartZoomPreset) => {
+    setZoomPreset(preset);
+    if (!bundle || bundle.bars.length === 0) return;
+    const barsPerMonth = timeframe === 'month' ? 1 : timeframe === 'week' ? 4.3 : 22;
+    if (preset === 'ALL') {
+      chartRef.current?.timeScale().fitContent();
+      subChartRef.current?.timeScale().fitContent();
+      return;
+    }
+    const range = computeZoomLogicalRange(bundle.bars.length, preset, barsPerMonth);
+    syncingRangeRef.current = true;
+    try {
+      chartRef.current?.timeScale().setVisibleLogicalRange(range);
+      subChartRef.current?.timeScale().setVisibleLogicalRange(range);
+    } catch {
+      chartRef.current?.timeScale().fitContent();
+    }
+    syncingRangeRef.current = false;
+  };
 
   // Replay timer
   useEffect(() => {
@@ -1034,38 +1342,52 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
           {showIndustryStrip && panorama.industryBreakdown.length > 0 && (
             <div className="mt-3 border-t border-slate-100 pt-3 dark:border-slate-800">
               <div className="mb-2 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                <span>已缓存标的行业分布（按标的覆盖数量降序，仅统计已同步真实报价标的）</span>
+                <span>已缓存标的行业热力分布（点击行业直达大盘与板块深拆）</span>
                 <span>来源：{panorama.industryBreakdown[0]?.industrySource ?? 'Tushare 行业分类'}</span>
               </div>
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
-                {panorama.industryBreakdown.map((item) => (
-                  <div
-                    key={item.industry}
-                    className="flex items-center justify-between gap-2 rounded border border-slate-100 bg-slate-50/70 px-2.5 py-1.5 text-xs dark:border-slate-800 dark:bg-slate-950/60"
-                  >
-                    <div className="min-w-0">
-                      <div className="truncate font-medium text-slate-800 dark:text-slate-200">
-                        {item.industry}
-                      </div>
-                      <div className="font-mono text-[10px] tabular-nums text-slate-500 dark:text-slate-400">
-                        {item.cachedWithQuote}/{item.totalInstruments}只 · ↑{item.advancingCount} ↓{item.decliningCount}
-                      </div>
-                    </div>
-                    <div
-                      className={`shrink-0 font-mono text-xs font-medium tabular-nums ${
-                        item.avgChangePct === null
-                          ? 'text-slate-400'
-                          : item.avgChangePct >= 0
-                            ? 'text-rose-600 dark:text-rose-400'
-                            : 'text-emerald-600 dark:text-emerald-400'
-                      }`}
+                {panorama.industryBreakdown.map((item) => {
+                  const pct = item.avgChangePct;
+                  const toneClass =
+                    pct === null
+                      ? 'border-slate-200 bg-slate-50/70 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-950/60'
+                      : pct >= 1.5
+                        ? 'border-rose-300 bg-rose-50/90 hover:border-rose-400 dark:border-rose-900/70 dark:bg-rose-950/45'
+                        : pct > 0
+                          ? 'border-rose-200/80 bg-rose-50/45 hover:border-rose-300 dark:border-rose-900/40 dark:bg-rose-950/20'
+                          : pct <= -1.5
+                            ? 'border-emerald-300 bg-emerald-50/90 hover:border-emerald-400 dark:border-emerald-900/70 dark:bg-emerald-950/45'
+                            : 'border-emerald-200/80 bg-emerald-50/45 hover:border-emerald-300 dark:border-emerald-900/40 dark:bg-emerald-950/20';
+                  return (
+                    <button
+                      key={item.industry}
+                      type="button"
+                      onClick={() => onNavigateToMarketSector?.(item.industry)}
+                      title={`${item.industry}｜覆盖 ${item.cachedWithQuote}/${item.totalInstruments} 只｜涨 ${item.advancingCount} / 跌 ${item.decliningCount}｜点击进入板块深拆`}
+                      className={`flex items-center justify-between gap-2 rounded border px-2.5 py-1.5 text-left text-xs transition-colors ${toneClass}`}
                     >
-                      {item.avgChangePct !== null
-                        ? `${item.avgChangePct >= 0 ? '+' : ''}${item.avgChangePct.toFixed(2)}%`
-                        : '--'}
-                    </div>
-                  </div>
-                ))}
+                      <div className="min-w-0">
+                        <div className="truncate font-medium text-slate-800 dark:text-slate-200">
+                          {item.industry}
+                        </div>
+                        <div className="font-mono text-[10px] tabular-nums text-slate-500 dark:text-slate-400">
+                          {item.cachedWithQuote}/{item.totalInstruments}只 · ↑{item.advancingCount} ↓{item.decliningCount}
+                        </div>
+                      </div>
+                      <div
+                        className={`shrink-0 font-mono text-xs font-semibold tabular-nums ${
+                          pct === null
+                            ? 'text-slate-400'
+                            : pct >= 0
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : 'text-emerald-600 dark:text-emerald-400'
+                        }`}
+                      >
+                        {pct !== null ? `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%` : '--'}
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -1358,7 +1680,7 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
                   ))}
                 </div>
 
-                <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-950">
+                <div className="flex max-w-full flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-950">
                   <button
                     type="button"
                     onClick={() => setSubView('chart')}
@@ -1809,11 +2131,194 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
                   )}
                 </div>
 
+                {/* Time-Range Zoom Presets + Aligned Sub-Pane Indicator Switcher */}
+                {compareSymbols.length === 0 && (
+                  <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-xs dark:border-slate-800">
+                    <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="K 线时间周期快捷缩放">
+                      <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                        视野缩放：
+                      </span>
+                      {(
+                        [
+                          { id: '1M', label: '近1月' },
+                          { id: '3M', label: '近3月' },
+                          { id: '6M', label: '近6月' },
+                          { id: '1Y', label: '近1年' },
+                          { id: 'ALL', label: '全部' },
+                        ] as const
+                      ).map((z) => (
+                        <button
+                          key={z.id}
+                          type="button"
+                          onClick={() => applyZoomPreset(z.id)}
+                          className={`rounded border px-2 py-0.5 font-mono text-[11px] transition-colors ${
+                            zoomPreset === z.id
+                              ? 'border-slate-900 bg-slate-900 text-white dark:border-sky-500 dark:bg-sky-600'
+                              : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                          }`}
+                        >
+                          {z.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="联动副图指标切换">
+                      <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                        联动副图：
+                      </span>
+                      {(
+                        [
+                          { id: 'MACD', label: 'MACD(12,26,9)' },
+                          { id: 'RSI', label: 'RSI(14)' },
+                          { id: 'KDJ', label: 'KDJ(9,3,3)' },
+                          { id: 'NONE', label: '收起副图' },
+                        ] as const
+                      ).map((ind) => (
+                        <button
+                          key={ind.id}
+                          type="button"
+                          onClick={() => setSubIndicator(ind.id)}
+                          className={`rounded border px-2 py-0.5 font-mono text-[11px] transition-colors ${
+                            subIndicator === ind.id
+                              ? 'border-sky-600 bg-sky-50 text-sky-800 dark:border-sky-500 dark:bg-sky-950/60 dark:text-sky-300'
+                              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400'
+                          }`}
+                        >
+                          {ind.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Live Crosshair OHLCV + Aligned Indicators HUD Strip */}
+                {compareSymbols.length === 0 && activeHudBar && (
+                  <div
+                    data-testid="kline-crosshair-hud"
+                    className="mb-2 rounded-md border border-slate-200/80 bg-slate-50/80 px-3 py-2 font-mono text-[11px] tabular-nums dark:border-slate-800 dark:bg-slate-950/70"
+                  >
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-700 dark:text-slate-300">
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        {activeHudBar.bar.date}
+                      </span>
+                      <span>
+                        开 <strong className="text-slate-900 dark:text-slate-100">{activeHudBar.bar.open.toFixed(2)}</strong>
+                      </span>
+                      <span>
+                        高 <strong className="text-rose-600 dark:text-rose-400">{activeHudBar.bar.high.toFixed(2)}</strong>
+                      </span>
+                      <span>
+                        低 <strong className="text-emerald-600 dark:text-emerald-400">{activeHudBar.bar.low.toFixed(2)}</strong>
+                      </span>
+                      <span>
+                        收 <strong className="text-slate-900 dark:text-slate-100">{activeHudBar.bar.close.toFixed(2)}</strong>
+                      </span>
+                      {activeHudBar.chgPct !== null && (
+                        <span
+                          className={
+                            activeHudBar.chgPct >= 0
+                              ? 'font-semibold text-rose-600 dark:text-rose-400'
+                              : 'font-semibold text-emerald-600 dark:text-emerald-400'
+                          }
+                        >
+                          涨跌 {activeHudBar.chgPct >= 0 ? '+' : ''}
+                          {activeHudBar.chgPct.toFixed(2)}%
+                        </span>
+                      )}
+                      {activeHudBar.ampPct !== null && (
+                        <span className="text-slate-500 dark:text-slate-400">
+                          振幅 {activeHudBar.ampPct.toFixed(2)}%
+                        </span>
+                      )}
+                      <span className="text-slate-500 dark:text-slate-400">
+                        量 {(activeHudBar.bar.volumeLots / 10000).toFixed(2)}万手
+                      </span>
+                      {showMa5 && activeHudBar.ma5 !== null && (
+                        <span className="text-amber-600 dark:text-amber-400">MA5 {activeHudBar.ma5.toFixed(2)}</span>
+                      )}
+                      {showMa20 && activeHudBar.ma20 !== null && (
+                        <span className="text-sky-600 dark:text-sky-400">MA20 {activeHudBar.ma20.toFixed(2)}</span>
+                      )}
+                      {showMa60 && activeHudBar.ma60 !== null && (
+                        <span className="text-violet-600 dark:text-violet-400">MA60 {activeHudBar.ma60.toFixed(2)}</span>
+                      )}
+                      {showBoll && activeHudBar.boll && (
+                        <span className="text-fuchsia-600 dark:text-fuchsia-400">
+                          BOLL {activeHudBar.boll.upper.toFixed(2)}/{activeHudBar.boll.middle.toFixed(2)}/{activeHudBar.boll.lower.toFixed(2)}
+                        </span>
+                      )}
+                    </div>
+                    {(subIndicator !== 'NONE' || activeHudBar.announcementTitle) && (
+                      <div className="mt-1 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/70 pt-1 text-[10.5px] dark:border-slate-800/80">
+                        <div className="flex flex-wrap items-center gap-3">
+                          {subIndicator === 'MACD' && activeHudBar.macd && (
+                            <>
+                              <span className="text-sky-700 dark:text-sky-400">
+                                DIF {activeHudBar.macd.dif.toFixed(3)}
+                              </span>
+                              <span className="text-amber-600 dark:text-amber-400">
+                                DEA {activeHudBar.macd.dea.toFixed(3)}
+                              </span>
+                              <span
+                                className={
+                                  activeHudBar.macd.hist >= 0
+                                    ? 'text-rose-600 dark:text-rose-400'
+                                    : 'text-emerald-600 dark:text-emerald-400'
+                                }
+                              >
+                                MACD柱 {activeHudBar.macd.hist.toFixed(3)}
+                              </span>
+                            </>
+                          )}
+                          {subIndicator === 'RSI' && activeHudBar.rsi14 !== null && (
+                            <span className="text-violet-700 dark:text-violet-400">
+                              RSI(14) {activeHudBar.rsi14.toFixed(2)}
+                            </span>
+                          )}
+                          {subIndicator === 'KDJ' && activeHudBar.kdj && (
+                            <>
+                              <span className="text-sky-700 dark:text-sky-400">K {activeHudBar.kdj.k.toFixed(2)}</span>
+                              <span className="text-amber-600 dark:text-amber-400">D {activeHudBar.kdj.d.toFixed(2)}</span>
+                              <span className="text-purple-600 dark:text-purple-400">J {activeHudBar.kdj.j.toFixed(2)}</span>
+                            </>
+                          )}
+                          {!activeHudBar.isHovered && (
+                            <span className="font-sans text-slate-400 dark:text-slate-500">
+                              悬停 K 线或副图可精确对齐历史指标 · 滚轮/拖拽双向联动缩放
+                            </span>
+                          )}
+                        </div>
+                        {activeHudBar.announcementTitle && (
+                          <span className="max-w-md truncate font-sans text-sky-700 dark:text-sky-400">
+                            当日公告：{activeHudBar.announcementTitle}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <div
                   ref={chartContainerRef}
                   data-testid="kline-chart-container"
                   className="h-[390px] w-full"
                 />
+
+                {compareSymbols.length === 0 && subIndicator !== 'NONE' && (
+                  <div className="mt-2 border-t border-slate-200 pt-2 dark:border-slate-800">
+                    <div className="mb-1 flex items-center justify-between font-mono text-[10.5px] text-slate-500 dark:text-slate-400">
+                      <span>
+                        联动技术副图：{subIndicator === 'MACD' ? 'MACD(12,26,9) · 红绿柱 + DIF/DEA' : subIndicator === 'RSI' ? 'RSI(14) · 70/30 超买超卖带' : 'KDJ(9,3,3) · 随机摆动指标'}
+                      </span>
+                      <span>时间轴与十字星与主图实时对齐</span>
+                    </div>
+                    <div
+                      ref={subChartContainerRef}
+                      data-testid="kline-subpane-container"
+                      className="h-[145px] w-full"
+                    />
+                  </div>
+                )}
               </section>
 
               <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">

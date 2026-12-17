@@ -10,6 +10,11 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { EventCitation, ResearchReviewStatus, ResearchRun } from '../../domain/types';
+import {
+  LlmReasoningSummaryBox,
+  formatProviderBadgeLabel,
+  formatThinkingEffortLabel,
+} from '../common/LlmModelControls';
 import { SafeInlineMarkdown, SafeMarkdownProse } from './SafeMarkdownProse';
 
 interface ResearchReportViewProps {
@@ -100,7 +105,13 @@ export const ResearchReportView: React.FC<ResearchReportViewProps> = ({
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
             <span>任务 {activeRun.runId}</span>
-            <span>模型 {activeRun.modelUsed ?? activeRun.requestedModel ?? '未执行'}</span>
+            <span>
+              模型 {formatProviderBadgeLabel(activeRun.providerUsed, activeRun.modelUsed ?? activeRun.requestedModel)} ·{' '}
+              {activeRun.modelUsed ?? activeRun.requestedModel ?? '未执行'}
+            </span>
+            {activeRun.thinkingEffort && (
+              <span>{formatThinkingEffortLabel(activeRun.thinkingEffort)}</span>
+            )}
             <span>工具轮次上限 {activeRun.maxToolTurns ?? 3}</span>
             {activeRun.tokenUsage && (
               <span>
@@ -159,7 +170,10 @@ export const ResearchReportView: React.FC<ResearchReportViewProps> = ({
                 </span>
                 <span className="font-medium text-slate-900 dark:text-slate-100">{step.name}</span>
                 <span className="font-mono text-[11px] text-slate-500">
-                  · {step.engine === 'DEEPSEEK_MODEL' ? 'DeepSeek' : '确定性规则'}
+                  ·{' '}
+                  {step.engine === 'DEEPSEEK_MODEL'
+                    ? formatProviderBadgeLabel(activeRun.providerUsed, activeRun.modelUsed ?? activeRun.requestedModel)
+                    : '确定性规则'}
                 </span>
               </div>
               <p className="mt-0.5 text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
@@ -201,10 +215,17 @@ export const ResearchReportView: React.FC<ResearchReportViewProps> = ({
         </div>
       )}
 
+      <LlmReasoningSummaryBox
+        reasoningSummary={activeRun.reasoningSummary}
+        providerUsed={activeRun.providerUsed}
+        modelUsed={activeRun.modelUsed ?? activeRun.requestedModel}
+        thinkingEffort={activeRun.thinkingEffort}
+      />
+
       {/* Executive Summary */}
       {activeRun.outputSummary && (
         <div className="space-y-1.5">
-          <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">核心研判摘要</h3>
+          <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">核心研判摘要（通俗结论）</h3>
           <SafeMarkdownProse content={activeRun.outputSummary} />
         </div>
       )}

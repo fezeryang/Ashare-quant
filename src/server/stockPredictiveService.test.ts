@@ -45,6 +45,69 @@ test('getStockFullDiagnosis, runDeepSeekStockForecast, prompt-injection guard, a
     assert.equal(diag.dimensions.length, 5);
     assert.equal(diag.predictiveScenarios.length, 3);
 
+    // Persist a StockIntelDossier to verify SQLite round-trip & prompt injection wiring
+    store.saveStockIntelDossier({
+      symbol: '600519.SH',
+      secName: '贵州茅台',
+      industry: '白酒',
+      asOfDate: '2026-12-14',
+      channels: [
+        {
+          channelId: 'CAPITAL_FLOW',
+          label: '主力分档资金流',
+          sourceName: '东方财富 fflow',
+          status: 'LIVE',
+          count: 1,
+          latestTimestamp: '2026-12-12',
+          note: '近1日资金流',
+        },
+      ],
+      liveChannelCount: 1,
+      capitalFlowDays: [
+        {
+          date: '2026-12-12',
+          mainNetCny: 85_000_000,
+          smallNetCny: -55_000_000,
+          mediumNetCny: -30_000_000,
+          largeNetCny: 30_000_000,
+          superLargeNetCny: 55_000_000,
+          mainNetPct: 3.1,
+          smallNetPct: -2.0,
+          superLargeNetPct: 2.0,
+          close: 1500,
+          pctChg: 1.1,
+        },
+      ],
+      fiveDayMainNetCny: 85_000_000,
+      fiveDaySuperLargeNetCny: 55_000_000,
+      fiveDaySmallNetCny: -55_000_000,
+      marginDays: [],
+      fiveDayMarginNetBuyCny: null,
+      brokerReports: [],
+      sellSideConsensus: null,
+      industryReports: [],
+      blockTrades: [],
+      stockNews: [],
+      orgSurveys: [],
+      crossSignalMatrix: [
+        {
+          id: 'cap-vs-price',
+          pairLabel: '主力资金 × 股价走势',
+          category: 'CAPITAL_VS_PRICE',
+          signalState: 'RESONANCE_BULL',
+          headline: '价涨金进共振',
+          evidence: '近1日主力净流入 +0.85亿',
+          implication: '筹码集中度提升',
+        },
+      ],
+      buySideSummaryVerdict: '主力吸筹偏多结构',
+      collectedAt: '2026-12-14T02:00:00.000Z',
+    });
+    const loadedDossier = store.getStockIntelDossier('600519.SH');
+    assert.ok(loadedDossier);
+    assert.equal(loadedDossier.capitalFlowDays.length, 1);
+    assert.equal(loadedDossier.crossSignalMatrix[0].signalState, 'RESONANCE_BULL');
+
     // Prompt injection must be hard-blocked BEFORE any network fetch
     let fetchCalled = false;
     const mockFetch: typeof fetch = async () => {
@@ -57,6 +120,10 @@ test('getStockFullDiagnosis, runDeepSeekStockForecast, prompt-injection guard, a
                 content: JSON.stringify({
                   overallVerdict: '量价稳健蓄势，关注放量突破 20 日均筹上方压力。',
                   predictionBias: '看多蓄势',
+                  icDecisionRating: '赔率充足待右侧确认',
+                  expectedValuePct: 4.8,
+                  variantPerception: '市场担忧短期需求波动，但主力资金逆势净流入显示机构分歧中吸筹。',
+                  capitalTruth: '近日主力净流入 +0.85亿且散户净流出 -0.55亿，筹码向主力集中。',
                   leadEdgeThesis: '前期回踩缩量企稳，筹码锁定度提升。',
                   capitalAndChipRead: '现价贴近 VWAP20，放量 1.5x 以上可确认主升。',
                   sectorAndDualFeedbackFit: '大盘轮动期精选核心防御消费。',
@@ -90,6 +157,15 @@ test('getStockFullDiagnosis, runDeepSeekStockForecast, prompt-injection guard, a
                       tacticalPlan: '严格止损，绝不摊平硬扛',
                     },
                   ],
+                  catalystTimeline: [
+                    {
+                      windowLabel: '未来1-3交易日',
+                      event: '放量测试 20 日均筹上沿',
+                      verifyRule: '主力连续净流入且站稳前高',
+                      falsifyRule: '主力翻绿净流出并跌破 VWAP20',
+                    },
+                  ],
+                  preMortemRisk: '若 30 天后跌 20%，最可能源于大盘退潮引发外资与机构同步减仓。',
                   contrarianTraps: ['警惕无量假突破诱多与 T+1 隔夜低开。'],
                   answerMarkdown: '### 核心推演\n- 严格按量价确认与止损纪律执行。',
                   epistemicBreakdown: {
@@ -144,12 +220,19 @@ test('getStockFullDiagnosis, runDeepSeekStockForecast, prompt-injection guard, a
     assert.equal(forecast.symbol, '600519.SH');
     assert.equal(forecast.horizon, 'SWING_5_20D');
     assert.equal(forecast.predictionBias, '看多蓄势');
+    assert.equal(forecast.icDecisionRating, '赔率充足待右侧确认');
+    assert.equal(forecast.expectedValuePct, 4.8);
+    assert.ok(forecast.variantPerception && forecast.variantPerception.includes('机构分歧'));
+    assert.ok(forecast.capitalTruth && forecast.capitalTruth.includes('+0.85亿'));
+    assert.equal(forecast.catalystTimeline?.length, 1);
+    assert.ok(forecast.preMortemRisk && forecast.preMortemRisk.includes('大盘退潮'));
     assert.equal(forecast.scenarioMatrix.length, 3);
 
     // SQLite persistence check
     const listed = store.listStockAiForecasts('600519.SH', 5);
     assert.equal(listed.length, 1);
     assert.equal(listed[0].forecastId, forecast.forecastId);
+    assert.equal(listed[0].icDecisionRating, '赔率充足待右侧确认');
 
     // Promote to OpportunityThesis
     const promoted = promoteStockForecastToThesis(store, forecast.forecastId);

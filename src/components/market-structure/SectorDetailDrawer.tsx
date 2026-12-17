@@ -1,6 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import {
-  AlertTriangle,
   ArrowRight,
   CandlestickChart,
   ChevronDown,
@@ -11,13 +10,18 @@ import {
 } from 'lucide-react';
 import type {
   ForecastPipelineStep,
+  LlmResilienceTelemetry,
   MarketSectorAiAnalysisRecord,
   SectorConstituentMove,
   SectorStructureItem,
+  ThinkingEffort,
 } from '../../domain/types';
-import { SafeInlineMarkdown } from '../intelligence/SafeMarkdownProse';
 import { ForecastPipelineStepper } from '../intelligence/ShortTermVisualBoard';
+import { StreamingThinkingPanel } from '../common/StreamingThinkingPanel';
+import { SectorAiVisualBoard } from './SectorAiVisualBoard';
 import { SectorConstituentVisual } from './SectorConstituentVisual';
+import { SectorQuantFingerprint } from './SectorQuantFingerprint';
+import { SectorDeliberationCard, StockRoleDeliberationBadge } from '../common/AiDeliberationBadge';
 
 function formatSignedPct(val: number | null | undefined, digits = 2): string {
   if (val === null || val === undefined || !Number.isFinite(val)) return '—';
@@ -81,21 +85,28 @@ const CompactStockTable: React.FC<{
 
             return (
               <tr key={st.symbol} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-                <td className="max-w-[230px] py-2 pr-2">
+                <td className="max-w-[260px] py-2 pr-2">
                   <div className="flex items-baseline gap-1.5">
                     <span className="font-semibold text-slate-900 dark:text-slate-100">
                       {st.name}
                     </span>
                     <span className="font-mono text-[10px] text-slate-400">{st.symbol}</span>
                   </div>
-                  <div className="mt-0.5 truncate text-[10px] text-slate-500 dark:text-slate-400" title={st.stateReason}>
+                  <div className="mt-0.5 text-[10.5px] leading-relaxed whitespace-normal text-slate-600 dark:text-slate-400">
                     {st.stateReason}
                   </div>
                 </td>
-                <td className="whitespace-nowrap px-2 py-2">
-                  <span className={`text-[11px] font-medium ${stockStateTone(st.direction, st.stateTag)}`}>
-                    {st.stateTag}
-                  </span>
+                <td className="px-2 py-2">
+                  <div className="flex flex-col items-start gap-1">
+                    <span className={`whitespace-nowrap text-[11px] font-medium ${stockStateTone(st.direction, st.stateTag)}`}>
+                      {st.stateTag}
+                    </span>
+                    <StockRoleDeliberationBadge
+                      verdict={st.aiRoleVerdict}
+                      quantPreScreenRole={st.strategyRoleTag ?? '普通成分'}
+                      compact
+                    />
+                  </div>
                 </td>
                 <td className="whitespace-nowrap px-2 py-2 text-right font-mono tabular-nums">
                   <div className={`font-semibold ${pctColor}`}>{formatSignedPct(st.pctChg)}</div>
@@ -139,28 +150,46 @@ const CompactStockTable: React.FC<{
 
 export interface SectorDetailDrawerProps {
   sector: SectorStructureItem | null;
+  allSectors: readonly SectorStructureItem[];
   sectorAnalysis: MarketSectorAiAnalysisRecord | null;
   aiRunningForThisSector: boolean;
   aiRunningAny: boolean;
   liveSteps: ForecastPipelineStep[];
   liveElapsedMs: number | null;
   liveDetail: string | null;
+  liveThinkingText?: string;
+  liveThinkingChars?: number;
+  liveContentChars?: number;
+  liveThinkingPhase?: 'thinking' | 'content' | null;
+  liveResilience?: LlmResilienceTelemetry | null;
+  thinkingEffort?: ThinkingEffort;
+  onCancelAi?: () => void;
   onNavigateToTerminal: (symbol: string) => void;
   onNavigateToIntelligence: (symbol: string, subTab?: 'factor-qa' | 'harness') => void;
+  onSelectSectorByName?: (sectorName: string) => void;
   onTriggerInlineSectorAi: (sector: SectorStructureItem) => void;
   onOpenFullAiTab: (analysis?: MarketSectorAiAnalysisRecord | null) => void;
 }
 
 export const SectorDetailDrawer: React.FC<SectorDetailDrawerProps> = ({
   sector,
+  allSectors,
   sectorAnalysis,
   aiRunningForThisSector,
   aiRunningAny,
   liveSteps,
   liveElapsedMs,
   liveDetail,
+  liveThinkingText = '',
+  liveThinkingChars = 0,
+  liveContentChars = 0,
+  liveThinkingPhase = null,
+  liveResilience = null,
+  thinkingEffort = 'high',
+  onCancelAi,
   onNavigateToTerminal,
   onNavigateToIntelligence,
+  onSelectSectorByName,
   onTriggerInlineSectorAi,
   onOpenFullAiTab,
 }) => {
@@ -169,22 +198,10 @@ export const SectorDetailDrawer: React.FC<SectorDetailDrawerProps> = ({
   const [listSectionOpen, setListSectionOpen] = useState(true);
   const [listSideTab, setListSideTab] = useState<'GAINERS' | 'LOSERS'>('GAINERS');
 
-  const matchingAiCard = useMemo(() => {
-    if (!sector || !sectorAnalysis) return null;
-    return (
-      sectorAnalysis.sectorTacticalCards.find(
-        (c) =>
-          c.sector === sector.industry ||
-          c.sector.includes(sector.industry) ||
-          sector.industry.includes(c.sector),
-      ) ?? sectorAnalysis.sectorTacticalCards[0] ?? null
-    );
-  }, [sector, sectorAnalysis]);
-
   if (!sector) {
     return (
       <div className="flex h-full min-h-[420px] items-center justify-center rounded-xl border border-slate-200 bg-white p-6 text-xs text-slate-400 dark:border-slate-800 dark:bg-slate-900">
-        请在左侧全板块列表中选择任意行业，查看该板块的领涨 / 领跌股气泡图、柱状图与 AI 深度诊断
+        请在左侧全板块列表中选择任意行业，查看 109 行业量化分位指纹、领涨/领跌股图谱与 DeepSeek AI 深度可视化研判
       </div>
     );
   }
@@ -200,43 +217,67 @@ export const SectorDetailDrawer: React.FC<SectorDetailDrawerProps> = ({
 
   return (
     <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-      {/* 1. Compact Header */}
+      {/* 1. Objective Header with Explicit AI Deliberation vs Quant Pre-Screen Provenance */}
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-3 dark:border-slate-800">
         <div className="min-w-[240px] flex-1">
           <div className="flex flex-wrap items-baseline gap-2">
             <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
               {sector.industry}
             </h3>
-            {sector.tierLevel && (
-              <span
-                className={`text-xs font-bold ${
-                  sector.tierLevel === '主流'
-                    ? 'text-rose-700 dark:text-rose-400'
-                    : sector.tierLevel === '次主流'
-                      ? 'text-amber-700 dark:text-amber-400'
-                      : sector.tierLevel === '退潮观察'
-                        ? 'text-emerald-700 dark:text-emerald-400'
-                        : 'text-sky-700 dark:text-sky-400'
-                }`}
-              >
-                [{sector.tierLevel}]
-              </span>
+            {sector.aiDeliberation ? (
+              <>
+                <span
+                  className={`text-xs font-bold ${regimeTitleTone(sector.aiDeliberation.aiRegimeCategory)}`}
+                >
+                  AI 定性：{sector.aiDeliberation.aiRegimeState}
+                </span>
+                <span className="font-mono text-[11px] font-semibold text-sky-700 dark:text-sky-400">
+                  · 分层 [{sector.aiDeliberation.aiTierLevel}]
+                </span>
+                <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                  ({sector.aiDeliberation.modelUsed} · 置信 {sector.aiDeliberation.confidence}%)
+                </span>
+              </>
+            ) : (
+              <>
+                <span className={`text-xs font-semibold ${regimeTitleTone(sector.regimeCategory)}`}>
+                  量价初筛：{sector.regimeState}
+                </span>
+                {sector.tierLevel && (
+                  <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                    · 初筛分层 [{sector.tierLevel}]
+                  </span>
+                )}
+              </>
             )}
-            <span className={`text-xs font-semibold ${regimeTitleTone(sector.regimeCategory)}`}>
-              {sector.regimeState}
-            </span>
             <span className="font-mono text-[11px] text-slate-400 tabular-nums">
-              全行业排名 #{sector.rankByReturn} · {sector.stockCount} 只成分股
+              · 全行业 #{sector.rankByReturn}/{allSectors.length || 109} · {sector.stockCount} 只
             </span>
           </div>
-          <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-            {sector.regimeRationale}
-            {sector.tierRationale ? `（${sector.tierRationale}）` : ''}
-          </p>
+          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+            <span
+              className={
+                sector.aiDeliberation || sectorAnalysis
+                  ? 'font-medium text-sky-700 dark:text-sky-400'
+                  : 'font-medium text-amber-700 dark:text-amber-400'
+              }
+            >
+              {sector.aiDeliberation
+                ? `已完成 ${sector.aiDeliberation.modelUsed} 后台多源深度定性`
+                : sectorAnalysis
+                  ? `已完成 ${sectorAnalysis.modelUsed ?? 'AI'} 专项可视化诊断 (${sectorAnalysis.createdAt.slice(11, 16)})`
+                  : '当前为客观量价初筛基线 · 尚未完成后台大模型深度研判'}
+            </span>
+            <span className="text-slate-300 dark:text-slate-700">|</span>
+            <span className="text-slate-500 dark:text-slate-400">
+              点击右侧可针对该板块发起更详尽的图文多维推演
+            </span>
+          </div>
         </div>
 
         <button
           type="button"
+          data-testid="drawer-run-ai-btn"
           disabled={aiRunningAny}
           onClick={() => {
             setAiBoxOpen(true);
@@ -254,16 +295,19 @@ export const SectorDetailDrawer: React.FC<SectorDetailDrawerProps> = ({
           {aiRunningForThisSector ? (
             <>
               <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              <span>AI 诊断中...</span>
+              <span>AI 深度推演中...</span>
             </>
           ) : (
             <>
               <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>AI 深度诊断此板块</span>
+              <span>AI 深度可视化诊断</span>
             </>
           )}
         </button>
       </div>
+
+      {/* 1.5 Background AI Multi-Source Deliberation Verdict vs Quant Pre-Screen */}
+      <SectorDeliberationCard sector={sector} />
 
       {/* 2. Compact Structure Metrics + Breadth Bar */}
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -286,8 +330,11 @@ export const SectorDetailDrawer: React.FC<SectorDetailDrawerProps> = ({
           </div>
         </div>
 
-        <div className="rounded-lg border border-slate-200 bg-slate-50/40 px-2.5 py-2 dark:border-slate-800 dark:bg-slate-950/40">
-          <div className="text-[10px] text-slate-500 dark:text-slate-400">加权 − 等权差</div>
+        <div
+          className="rounded-lg border border-slate-200 bg-slate-50/40 px-2.5 py-2 dark:border-slate-800 dark:bg-slate-950/40"
+          title="大盘权重股涨跌幅与小票平均涨跌幅的差值：正值代表大票强于小票，负值代表中小盘题材更活跃"
+        >
+          <div className="text-[10px] text-slate-500 dark:text-slate-400">大小票强弱差 (加权−等权)</div>
           <div
             className={`mt-0.5 font-mono text-xs font-semibold tabular-nums ${
               sector.weightVsEqualSpreadPct >= 0
@@ -300,7 +347,7 @@ export const SectorDetailDrawer: React.FC<SectorDetailDrawerProps> = ({
         </div>
 
         <div className="rounded-lg border border-slate-200 bg-slate-50/40 px-2.5 py-2 dark:border-slate-800 dark:bg-slate-950/40">
-          <div className="text-[10px] text-slate-500 dark:text-slate-400">成交额 / 较前日</div>
+          <div className="text-[10px] text-slate-500 dark:text-slate-400">成交额 / 较前日增减</div>
           <div className="mt-0.5 font-mono text-xs font-semibold text-slate-900 tabular-nums dark:text-slate-100">
             {formatCnyShort(sector.totalTurnoverCny)}
             <span className="ml-1 text-[10px] font-normal text-slate-500">
@@ -309,8 +356,11 @@ export const SectorDetailDrawer: React.FC<SectorDetailDrawerProps> = ({
           </div>
         </div>
 
-        <div className="rounded-lg border border-slate-200 bg-slate-50/40 px-2.5 py-2 dark:border-slate-800 dark:bg-slate-950/40">
-          <div className="text-[10px] text-slate-500 dark:text-slate-400">涨停 / 跌停 / 极差</div>
+        <div
+          className="rounded-lg border border-slate-200 bg-slate-50/40 px-2.5 py-2 dark:border-slate-800 dark:bg-slate-950/40"
+          title="极差 = 板块领涨第一与领跌第一的涨跌幅差距，越大说明板块内分化越剧烈"
+        >
+          <div className="text-[10px] text-slate-500 dark:text-slate-400">涨停 / 跌停 / 内部分化</div>
           <div className="mt-0.5 font-mono text-xs font-semibold tabular-nums">
             <span className="text-rose-600 dark:text-rose-400">{sector.limitUpCount}</span>
             <span className="text-slate-400"> / </span>
@@ -344,6 +394,9 @@ export const SectorDetailDrawer: React.FC<SectorDetailDrawerProps> = ({
           <div className="bg-emerald-500" style={{ width: `${decWidth}%` }} />
         </div>
       </div>
+
+      {/* 2.5 Objective 109-Sector Peer Quant Fingerprint (Non-AI Verifiable Statistics) */}
+      <SectorQuantFingerprint sector={sector} allSectors={allSectors} />
 
       {/* 3. Visual-First Intra-Sector Constituent Bubble / Diverging Bar Chart */}
       <SectorConstituentVisual
@@ -435,7 +488,7 @@ export const SectorDetailDrawer: React.FC<SectorDetailDrawerProps> = ({
                               : ''}
                           </span>
                         </div>
-                        <div className="mt-0.5 truncate text-[10px] text-slate-500 dark:text-slate-400">
+                        <div className="mt-0.5 text-[10.5px] leading-relaxed whitespace-normal text-slate-600 dark:text-slate-400">
                           {peer.rationale}
                         </div>
                       </div>
@@ -476,10 +529,10 @@ export const SectorDetailDrawer: React.FC<SectorDetailDrawerProps> = ({
             className="flex flex-1 items-center gap-2 text-left text-xs font-semibold text-slate-900 dark:text-slate-100"
           >
             <Sparkles className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" aria-hidden="true" />
-            <span>DeepSeek 板块 AI 深度诊断（{sector.industry}）</span>
+            <span>板块 AI 深度诊断（{sector.industry}）</span>
             {sectorAnalysis && (
               <span className="font-mono text-[10px] font-normal text-emerald-700 dark:text-emerald-400">
-                已生成 · {sectorAnalysis.createdAt.slice(11, 16)}
+                {sectorAnalysis.modelUsed ?? 'AI'} · {sectorAnalysis.createdAt.slice(11, 16)}
               </span>
             )}
             {aiBoxOpen ? (
@@ -504,99 +557,59 @@ export const SectorDetailDrawer: React.FC<SectorDetailDrawerProps> = ({
         {aiBoxOpen && (
           <div className="border-t border-slate-200 p-3 dark:border-slate-800">
             {aiRunningForThisSector ? (
-              <ForecastPipelineStepper
-                steps={liveSteps}
-                liveRunning
-                elapsedMs={liveElapsedMs}
-                statusDetail={liveDetail}
-                compact
-              />
-            ) : sectorAnalysis ? (
-              <div className="space-y-2.5 text-xs">
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  <div className="rounded-md border border-slate-200 bg-slate-50/50 p-2.5 dark:border-slate-800 dark:bg-slate-950/40">
-                    <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-                      板块结构与资金定性
-                    </div>
-                    <p className="mt-1 leading-relaxed text-slate-800 dark:text-slate-200">
-                      <SafeInlineMarkdown
-                        text={
-                          matchingAiCard?.capitalStructureVerdict ??
-                          sectorAnalysis.broadMarketVerdict
-                        }
-                      />
-                    </p>
-                  </div>
-                  <div className="rounded-md border border-slate-200 bg-slate-50/50 p-2.5 dark:border-slate-800 dark:bg-slate-950/40">
-                    <div className="text-[10px] font-semibold text-sky-700 dark:text-sky-400">
-                      次日观察与风控触发
-                    </div>
-                    <p className="mt-1 leading-relaxed text-slate-800 dark:text-slate-200">
-                      <SafeInlineMarkdown
-                        text={
-                          matchingAiCard?.actionableWatchTrigger ??
-                          sectorAnalysis.positionAndRotationDiscipline
-                        }
-                      />
-                    </p>
-                  </div>
-                </div>
-
-                {matchingAiCard && (
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    <div className="rounded-md border border-rose-200/70 bg-rose-50/25 p-2.5 dark:border-rose-900/50 dark:bg-rose-950/15">
-                      <div className="text-[10px] font-semibold text-rose-700 dark:text-rose-400">
-                        领涨股承接评估
-                      </div>
-                      <p className="mt-1 leading-relaxed text-slate-800 dark:text-slate-200">
-                        <SafeInlineMarkdown text={matchingAiCard.leaderBehaviorNote} />
-                      </p>
-                    </div>
-                    <div className="rounded-md border border-emerald-200/70 bg-emerald-50/25 p-2.5 dark:border-emerald-900/50 dark:bg-emerald-950/15">
-                      <div className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
-                        领跌股排雷警示
-                      </div>
-                      <p className="mt-1 leading-relaxed text-slate-800 dark:text-slate-200">
-                        <SafeInlineMarkdown text={matchingAiCard.laggardWarningNote} />
-                      </p>
-                    </div>
-                  </div>
-                )}
-
-                {sectorAnalysis.dualFeedbackDiagnosis && (
-                  <div className="rounded-md border border-sky-200/80 bg-sky-50/35 px-2.5 py-2 text-[11px] text-slate-800 dark:border-sky-900/50 dark:bg-sky-950/20 dark:text-slate-200">
-                    <span className="font-semibold text-sky-800 dark:text-sky-300">
-                      双环博弈与2026实情校准：
-                    </span>
-                    <SafeInlineMarkdown text={sectorAnalysis.dualFeedbackDiagnosis} />
-                  </div>
-                )}
-
-                {sectorAnalysis.contrarianWarnings.length > 0 && (
-                  <div className="rounded-md border border-rose-200 bg-rose-50/40 px-2.5 py-2 text-[11px] text-rose-900 dark:border-rose-900/60 dark:bg-rose-950/20 dark:text-rose-200">
-                    <div className="flex items-center gap-1 font-semibold">
-                      <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
-                      <span>反方警示：</span>
-                    </div>
-                    <p className="mt-0.5 leading-relaxed">
-                      <SafeInlineMarkdown text={sectorAnalysis.contrarianWarnings[0]} />
-                    </p>
-                  </div>
-                )}
+              <div className="space-y-2.5">
+                <ForecastPipelineStepper
+                  steps={liveSteps}
+                  liveRunning
+                  elapsedMs={liveElapsedMs}
+                  statusDetail={liveDetail}
+                  compact
+                />
+                <StreamingThinkingPanel
+                  running
+                  compact
+                  thinkingText={liveThinkingText}
+                  thinkingChars={liveThinkingChars}
+                  contentChars={liveContentChars}
+                  phase={liveThinkingPhase}
+                  elapsedMs={liveElapsedMs}
+                  provider={liveResilience?.provider}
+                  model={liveResilience?.model}
+                  thinkingEffort={thinkingEffort}
+                  resilience={liveResilience}
+                  statusDetail={liveDetail}
+                  onCancel={onCancelAi}
+                />
               </div>
+            ) : sectorAnalysis ? (
+              <SectorAiVisualBoard
+                analysis={sectorAnalysis}
+                focusSector={sector.industry}
+                mode="compact"
+                running={aiRunningAny}
+                onNavigateToTerminal={onNavigateToTerminal}
+                onNavigateToIntelligence={onNavigateToIntelligence}
+                onSelectSectorByName={onSelectSectorByName}
+                onReRunVisualAi={() => onTriggerInlineSectorAi(sector)}
+              />
             ) : (
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-                <span>
-                  一键调用 DeepSeek 针对「{sector.industry}」的领涨/领跌股量价分化与承接真伪进行深度诊断。
-                </span>
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-dashed border-slate-200 bg-slate-50/40 p-3 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950/30 dark:text-slate-400">
+                <div className="min-w-[220px] flex-1">
+                  <div className="font-semibold text-slate-800 dark:text-slate-200">
+                    尚未对「{sector.industry}」运行 AI 深度可视化诊断
+                  </div>
+                  <p className="mt-0.5 text-[11px] leading-relaxed">
+                    将融合全市场 {allSectors.length || 109} 行业分位、前 8 领涨与前 8 领跌股筹码结构及实时 7×24 快讯，生成通俗白话解释、五维雷达评估与次日 3 情景执行预案。
+                  </p>
+                </div>
                 <button
                   type="button"
                   disabled={aiRunningAny}
                   onClick={() => onTriggerInlineSectorAi(sector)}
-                  className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 hover:border-sky-500 hover:text-sky-700 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600 dark:hover:bg-sky-500"
                 >
-                  <Sparkles className="h-3 w-3" aria-hidden="true" />
-                  <span>立即诊断</span>
+                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>立即生成 AI 研判图谱</span>
                 </button>
               </div>
             )}

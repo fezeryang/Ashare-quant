@@ -5,6 +5,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { parseAShareSymbol } from '../core/ashareRules.ts';
 import type {
   AdjustmentType,
+  AiDeliberatedSectorVerdict,
+  AiDeliberatedStockRoleVerdict,
+  AiDeliberationJobRecord,
+  AiDeliberationScope,
   AnnouncementDocument,
   AnnouncementItem,
   ChaosDrillRunReport,
@@ -25,6 +29,8 @@ import type {
   IntelligenceQaVerdict,
   KillSwitchState,
   LatencyStats,
+  LeaderCycleAiAnalysisRecord,
+  LeaderCycleSnapshot,
   LedgerEntry,
   LedgerEntryType,
   MarketSectorAiAnalysisRecord,
@@ -54,6 +60,7 @@ import type {
   ShortTermRadarSnapshot,
   StockDailyBasicMetrics,
   StockDeepSeekForecastRecord,
+  StockIntelDossier,
   StructuredEventType,
   TargetWeightEntry,
   TerminalWorkspacePreset,
@@ -556,6 +563,92 @@ export class InvestmentStore {
 
       CREATE INDEX IF NOT EXISTS idx_stock_ai_forecasts_symbol_created
         ON stock_ai_forecasts(symbol, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS stock_intel_dossiers (
+        symbol TEXT PRIMARY KEY,
+        as_of_date TEXT NOT NULL,
+        live_channel_count INTEGER NOT NULL,
+        payload_json TEXT NOT NULL,
+        collected_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS ai_deliberation_jobs (
+        job_id TEXT PRIMARY KEY,
+        scope TEXT NOT NULL,
+        trade_date TEXT NOT NULL,
+        status TEXT NOT NULL,
+        model_used TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_ai_delib_jobs_scope_time
+        ON ai_deliberation_jobs(scope, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS ai_deliberated_verdicts (
+        scope TEXT NOT NULL,
+        trade_date TEXT NOT NULL,
+        entity_type TEXT NOT NULL,
+        entity_key TEXT NOT NULL,
+        job_id TEXT NOT NULL,
+        model_used TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        deliberated_at TEXT NOT NULL,
+        PRIMARY KEY (scope, trade_date, entity_type, entity_key)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_ai_delib_verdicts_lookup
+        ON ai_deliberated_verdicts(scope, trade_date, entity_type);
+
+      CREATE TABLE IF NOT EXISTS leader_cycle_snapshots (
+        snapshot_id TEXT PRIMARY KEY,
+        trade_date TEXT NOT NULL,
+        data_scope TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        synced_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_leader_cycle_snapshots_date
+        ON leader_cycle_snapshots(trade_date DESC, synced_at DESC);
+
+      CREATE TABLE IF NOT EXISTS leader_cycle_ai_analyses (
+        analysis_id TEXT PRIMARY KEY,
+        trade_date TEXT NOT NULL,
+        model_used TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_leader_cycle_ai_created
+        ON leader_cycle_ai_analyses(created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS market_capital_flow_history (
+        trade_date TEXT PRIMARY KEY,
+        main_net_cny REAL NOT NULL,
+        small_net_cny REAL NOT NULL,
+        medium_net_cny REAL NOT NULL,
+        large_net_cny REAL NOT NULL,
+        super_large_net_cny REAL NOT NULL,
+        main_net_ratio_pct REAL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS market_daily_cross_sections (
+        trade_date TEXT PRIMARY KEY,
+        stock_count INTEGER NOT NULL,
+        payload_json TEXT NOT NULL,
+        synced_at TEXT NOT NULL
+      );
+    `);
+
+    // One-time idempotent repair for historical STAR Market (688/689) Tencent K-line rows stored in shares instead of lots
+    this.db.exec(`
+      UPDATE daily_bars
+      SET volume_lots = ROUND(volume_lots / 100.0)
+      WHERE (symbol LIKE '688%.SH' OR symbol LIKE '689%.SH')
+        AND source LIKE '%腾讯%'
+        AND close * volume_lots * 100 > 150000000000;
     `);
 
     const ensureColumns = (table: string, defs: Array<{ name: string; sql: string }>) => {
@@ -3156,6 +3249,473 @@ export class InvestmentStore {
       .run(thesisId, JSON.stringify(updated), forecastId);
     return updated;
   }
+
+  saveStockIntelDossier(dossier: StockIntelDossier): void {
+    this.db
+      .prepare(
+        `INSERT INTO stock_intel_dossiers
+          (symbol, as_of_date, live_channel_count, payload_json, collected_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(symbol) DO UPDATE SET
+           as_of_date = excluded.as_of_date,
+           live_channel_count = excluded.live_channel_count,
+           payload_json = excluded.payload_json,
+           collected_at = excluded.collected_at`,
+      )
+      .run(
+        parseAShareSymbol(dossier.symbol).symbol,
+        dossier.asOfDate,
+        dossier.liveChannelCount,
+        JSON.stringify(dossier),
+        dossier.collectedAt,
+      );
+  }
+
+  getStockIntelDossier(symbol: string): StockIntelDossier | null {
+    const normalized = parseAShareSymbol(symbol).symbol;
+    const row = this.db
+      .prepare('SELECT payload_json FROM stock_intel_dossiers WHERE symbol = ?')
+      .get(normalized) as { payload_json?: string } | undefined;
+    if (!row?.payload_json) return null;
+    try {
+      return JSON.parse(row.payload_json) as StockIntelDossier;
+    } catch {
+      return null;
+    }
+  }
+
+  // ============================================================================
+  // Background AI Deep Deliberation Jobs & Persisted Verdicts
+  // ============================================================================
+
+  saveAiDeliberationJob(job: AiDeliberationJobRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO ai_deliberation_jobs
+          (job_id, scope, trade_date, status, model_used, payload_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(job_id) DO UPDATE SET
+           status = excluded.status,
+           model_used = excluded.model_used,
+           payload_json = excluded.payload_json,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        job.jobId,
+        job.scope,
+        job.tradeDate,
+        job.status,
+        job.modelUsed,
+        JSON.stringify(job),
+        job.createdAt,
+        job.updatedAt,
+      );
+  }
+
+  getAiDeliberationJob(jobId: string): AiDeliberationJobRecord | null {
+    const row = this.db
+      .prepare('SELECT payload_json FROM ai_deliberation_jobs WHERE job_id = ?')
+      .get(jobId) as { payload_json?: string } | undefined;
+    if (!row?.payload_json) return null;
+    try {
+      return JSON.parse(row.payload_json) as AiDeliberationJobRecord;
+    } catch {
+      return null;
+    }
+  }
+
+  getLatestAiDeliberationJob(
+    scope: AiDeliberationScope,
+    tradeDate?: string,
+  ): AiDeliberationJobRecord | null {
+    const row = (
+      tradeDate
+        ? this.db
+            .prepare(
+              `SELECT payload_json FROM ai_deliberation_jobs
+               WHERE scope = ? AND trade_date = ?
+               ORDER BY created_at DESC LIMIT 1`,
+            )
+            .get(scope, tradeDate)
+        : this.db
+            .prepare(
+              `SELECT payload_json FROM ai_deliberation_jobs
+               WHERE scope = ?
+               ORDER BY created_at DESC LIMIT 1`,
+            )
+            .get(scope)
+    ) as { payload_json?: string } | undefined;
+    if (!row?.payload_json) return null;
+    try {
+      return JSON.parse(row.payload_json) as AiDeliberationJobRecord;
+    } catch {
+      return null;
+    }
+  }
+
+  listAiDeliberationJobs(scope?: AiDeliberationScope, limit = 10): AiDeliberationJobRecord[] {
+    const capped = Math.max(1, Math.min(30, Math.floor(limit)));
+    const rows = (
+      scope
+        ? this.db
+            .prepare(
+              `SELECT payload_json FROM ai_deliberation_jobs
+               WHERE scope = ?
+               ORDER BY created_at DESC LIMIT ?`,
+            )
+            .all(scope, capped)
+        : this.db
+            .prepare(
+              `SELECT payload_json FROM ai_deliberation_jobs
+               ORDER BY created_at DESC LIMIT ?`,
+            )
+            .all(capped)
+    ) as Array<{ payload_json?: string }>;
+    const out: AiDeliberationJobRecord[] = [];
+    for (const r of rows) {
+      if (!r.payload_json) continue;
+      try {
+        out.push(JSON.parse(r.payload_json) as AiDeliberationJobRecord);
+      } catch {
+        // skip malformed
+      }
+    }
+    return out;
+  }
+
+  upsertAiDeliberatedVerdicts(
+    scope: AiDeliberationScope,
+    tradeDate: string,
+    jobId: string,
+    modelUsed: string,
+    sectorVerdicts: readonly AiDeliberatedSectorVerdict[],
+    stockVerdicts: readonly AiDeliberatedStockRoleVerdict[],
+  ): void {
+    const stmt = this.db.prepare(`
+      INSERT INTO ai_deliberated_verdicts
+        (scope, trade_date, entity_type, entity_key, job_id, model_used, payload_json, deliberated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(scope, trade_date, entity_type, entity_key) DO UPDATE SET
+        job_id = excluded.job_id,
+        model_used = excluded.model_used,
+        payload_json = excluded.payload_json,
+        deliberated_at = excluded.deliberated_at
+    `);
+    for (const sv of sectorVerdicts) {
+      stmt.run(
+        scope,
+        tradeDate,
+        'SECTOR',
+        sv.industry,
+        jobId,
+        modelUsed,
+        JSON.stringify(sv),
+        sv.deliberatedAt,
+      );
+    }
+    for (const st of stockVerdicts) {
+      stmt.run(
+        scope,
+        tradeDate,
+        'STOCK',
+        st.symbol,
+        jobId,
+        modelUsed,
+        JSON.stringify(st),
+        st.deliberatedAt,
+      );
+    }
+  }
+
+  getAiDeliberatedVerdicts(
+    scope: AiDeliberationScope,
+    tradeDate: string,
+  ): {
+    sectorVerdicts: AiDeliberatedSectorVerdict[];
+    stockVerdicts: AiDeliberatedStockRoleVerdict[];
+  } {
+    const rows = this.db
+      .prepare(
+        `SELECT entity_type, payload_json
+         FROM ai_deliberated_verdicts
+         WHERE scope = ? AND trade_date = ?
+         ORDER BY deliberated_at DESC`,
+      )
+      .all(scope, tradeDate) as Array<{ entity_type?: string; payload_json?: string }>;
+
+    const sectorVerdicts: AiDeliberatedSectorVerdict[] = [];
+    const stockVerdicts: AiDeliberatedStockRoleVerdict[] = [];
+    for (const r of rows) {
+      if (!r.payload_json) continue;
+      try {
+        if (r.entity_type === 'SECTOR') {
+          sectorVerdicts.push(JSON.parse(r.payload_json) as AiDeliberatedSectorVerdict);
+        } else if (r.entity_type === 'STOCK') {
+          stockVerdicts.push(JSON.parse(r.payload_json) as AiDeliberatedStockRoleVerdict);
+        }
+      } catch {
+        // skip malformed
+      }
+    }
+    return { sectorVerdicts, stockVerdicts };
+  }
+
+  // -------------------------------------------------------------------------
+  // Leader Cycle Snapshots & DeepSeek AI Transition Analyses
+  // -------------------------------------------------------------------------
+
+  saveLeaderCycleSnapshot(snap: LeaderCycleSnapshot): void {
+    this.db
+      .prepare(
+        `INSERT INTO leader_cycle_snapshots (snapshot_id, trade_date, data_scope, payload_json, synced_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(snapshot_id) DO UPDATE SET
+           trade_date = excluded.trade_date,
+           data_scope = excluded.data_scope,
+           payload_json = excluded.payload_json,
+           synced_at = excluded.synced_at`,
+      )
+      .run(
+        snap.snapshotId,
+        snap.tradeDate,
+        snap.dataScope,
+        JSON.stringify(snap),
+        snap.syncedAt,
+      );
+  }
+
+  getLatestLeaderCycleSnapshot(): LeaderCycleSnapshot | null {
+    const row = this.db
+      .prepare(
+        `SELECT payload_json
+         FROM leader_cycle_snapshots
+         ORDER BY synced_at DESC
+         LIMIT 1`,
+      )
+      .get() as { payload_json?: string } | undefined;
+    if (!row?.payload_json) return null;
+    try {
+      return JSON.parse(row.payload_json) as LeaderCycleSnapshot;
+    } catch {
+      return null;
+    }
+  }
+
+  saveLeaderCycleAiAnalysis(record: LeaderCycleAiAnalysisRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO leader_cycle_ai_analyses (analysis_id, trade_date, model_used, payload_json, created_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(analysis_id) DO UPDATE SET
+           trade_date = excluded.trade_date,
+           model_used = excluded.model_used,
+           payload_json = excluded.payload_json,
+           created_at = excluded.created_at`,
+      )
+      .run(
+        record.analysisId,
+        record.tradeDate,
+        record.modelUsed,
+        JSON.stringify(record),
+        record.createdAt,
+      );
+  }
+
+  listLeaderCycleAiAnalyses(limit = 10): LeaderCycleAiAnalysisRecord[] {
+    const capped = Math.min(30, Math.max(1, Math.floor(limit)));
+    const rows = this.db
+      .prepare(
+        `SELECT payload_json
+         FROM leader_cycle_ai_analyses
+         ORDER BY created_at DESC
+         LIMIT ?`,
+      )
+      .all(capped) as Array<{ payload_json?: string }>;
+    const out: LeaderCycleAiAnalysisRecord[] = [];
+    for (const r of rows) {
+      if (!r.payload_json) continue;
+      try {
+        out.push(JSON.parse(r.payload_json) as LeaderCycleAiAnalysisRecord);
+      } catch {
+        // skip malformed
+      }
+    }
+    return out;
+  }
+
+  bulkUpsertInstrumentCatalog(
+    items: Array<{ symbol: string; name: string; industry: string }>,
+  ): number {
+    if (items.length === 0) return 0;
+    const now = new Date().toISOString();
+    const stmt = this.db.prepare(
+      `INSERT INTO instruments
+        (symbol, code, exchange, board, name, industry, pinyin, list_date, st_status, listing_status, in_watchlist, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, '', '', ?, 'LISTED', 0, ?)
+       ON CONFLICT(symbol) DO UPDATE SET
+         name = CASE WHEN excluded.name != excluded.symbol THEN excluded.name ELSE instruments.name END,
+         industry = CASE
+           WHEN excluded.industry != '' AND excluded.industry != '未分类' AND excluded.industry != '待分类'
+           THEN excluded.industry
+           ELSE instruments.industry
+         END,
+         st_status = excluded.st_status,
+         updated_at = excluded.updated_at`,
+    );
+    this.db.exec('BEGIN');
+    let count = 0;
+    try {
+      for (const item of items) {
+        const parsed = parseAShareSymbol(item.symbol);
+        const stStatus = /^\*ST/i.test(item.name.trim())
+          ? 'STAR_ST'
+          : /^ST/i.test(item.name.trim())
+            ? 'ST'
+            : 'NORMAL';
+        stmt.run(
+          parsed.symbol,
+          parsed.code,
+          parsed.exchange,
+          parsed.board,
+          item.name || parsed.symbol,
+          item.industry || '未分类',
+          stStatus,
+          now,
+        );
+        count += 1;
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    return count;
+  }
+
+  upsertMarketCapitalFlowDays(
+    days: Array<{
+      tradeDate: string;
+      mainNetCny: number;
+      smallNetCny: number;
+      mediumNetCny: number;
+      largeNetCny: number;
+      superLargeNetCny: number;
+      mainNetRatioPct: number | null;
+    }>,
+  ): void {
+    if (days.length === 0) return;
+    const now = new Date().toISOString();
+    const stmt = this.db.prepare(
+      `INSERT INTO market_capital_flow_history
+        (trade_date, main_net_cny, small_net_cny, medium_net_cny, large_net_cny, super_large_net_cny, main_net_ratio_pct, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(trade_date) DO UPDATE SET
+         main_net_cny = excluded.main_net_cny,
+         small_net_cny = excluded.small_net_cny,
+         medium_net_cny = excluded.medium_net_cny,
+         large_net_cny = excluded.large_net_cny,
+         super_large_net_cny = excluded.super_large_net_cny,
+         main_net_ratio_pct = excluded.main_net_ratio_pct,
+         updated_at = excluded.updated_at`,
+    );
+    this.db.exec('BEGIN');
+    try {
+      for (const d of days) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(d.tradeDate)) continue;
+        stmt.run(
+          d.tradeDate,
+          d.mainNetCny,
+          d.smallNetCny,
+          d.mediumNetCny,
+          d.largeNetCny,
+          d.superLargeNetCny,
+          d.mainNetRatioPct,
+          now,
+        );
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  listRecentMarketCapitalFlowDays(limit = 10): Array<{
+    tradeDate: string;
+    mainNetCny: number;
+    smallNetCny: number;
+    mediumNetCny: number;
+    largeNetCny: number;
+    superLargeNetCny: number;
+    mainNetRatioPct: number | null;
+  }> {
+    const capped = Math.min(30, Math.max(1, Math.floor(limit)));
+    const rows = this.db
+      .prepare(
+        `SELECT trade_date, main_net_cny, small_net_cny, medium_net_cny, large_net_cny, super_large_net_cny, main_net_ratio_pct
+         FROM market_capital_flow_history
+         ORDER BY trade_date DESC
+         LIMIT ?`,
+      )
+      .all(capped) as Array<{
+      trade_date: string;
+      main_net_cny: number;
+      small_net_cny: number;
+      medium_net_cny: number;
+      large_net_cny: number;
+      super_large_net_cny: number;
+      main_net_ratio_pct: number | null;
+    }>;
+    return rows
+      .map((r) => ({
+        tradeDate: r.trade_date,
+        mainNetCny: r.main_net_cny,
+        smallNetCny: r.small_net_cny,
+        mediumNetCny: r.medium_net_cny,
+        largeNetCny: r.large_net_cny,
+        superLargeNetCny: r.super_large_net_cny,
+        mainNetRatioPct: r.main_net_ratio_pct,
+      }))
+      .sort((a, b) => a.tradeDate.localeCompare(b.tradeDate));
+  }
+
+  getMarketDailyCrossSection<T = unknown>(tradeDate: string): T[] | null {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(tradeDate)) return null;
+    const row = this.db
+      .prepare('SELECT payload_json FROM market_daily_cross_sections WHERE trade_date = ?')
+      .get(tradeDate) as { payload_json: string } | undefined;
+    if (!row) return null;
+    try {
+      const parsed = JSON.parse(row.payload_json) as unknown;
+      return Array.isArray(parsed) && parsed.length > 0 ? (parsed as T[]) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  saveMarketDailyCrossSection(tradeDate: string, rows: readonly unknown[]): void {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(tradeDate) || rows.length === 0) return;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO market_daily_cross_sections (trade_date, stock_count, payload_json, synced_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(trade_date) DO UPDATE SET
+           stock_count = excluded.stock_count,
+           payload_json = excluded.payload_json,
+           synced_at = excluded.synced_at`,
+      )
+      .run(tradeDate, rows.length, JSON.stringify(rows), now);
+
+    // Keep latest 12 trading days so SQLite stays compact
+    this.db.exec(`
+      DELETE FROM market_daily_cross_sections
+      WHERE trade_date NOT IN (
+        SELECT trade_date FROM market_daily_cross_sections ORDER BY trade_date DESC LIMIT 12
+      );
+    `);
+  }
 }
+
 
 

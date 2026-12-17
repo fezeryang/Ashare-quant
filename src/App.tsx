@@ -52,20 +52,53 @@ const NAV_ITEMS: Array<{
   { id: 'risk-sandbox', label: '事前风控与锁', icon: ShieldCheck },
 ];
 
+const ACTIVE_SYMBOL_STORAGE_KEY = 'investment-os:active-symbol';
+const RECENT_SYMBOLS_STORAGE_KEY = 'investment-os:recent-symbols';
+const DEFAULT_RECENT_SYMBOLS = ['600519.SH', '600036.SH', '300750.SZ', '002594.SZ'];
+
+function readInitialActiveSymbol(): string {
+  try {
+    const saved = window.localStorage.getItem(ACTIVE_SYMBOL_STORAGE_KEY);
+    if (saved && /^[0-9]{6}\.(SH|SZ|BJ)$/i.test(saved.trim())) {
+      return saved.trim().toUpperCase();
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return '600519.SH';
+}
+
+function readInitialRecentSymbols(active: string): string[] {
+  try {
+    const raw = window.localStorage.getItem(RECENT_SYMBOLS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        const cleaned = parsed
+          .filter((x): x is string => typeof x === 'string' && /^[0-9]{6}\.(SH|SZ|BJ)$/i.test(x.trim()))
+          .map((x) => x.trim().toUpperCase());
+        return Array.from(new Set([active, ...cleaned])).slice(0, 6);
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return Array.from(new Set([active, ...DEFAULT_RECENT_SYMBOLS])).slice(0, 6);
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('overview');
-  const [terminalTarget, setTerminalTarget] = useState<{ symbol: string; nonce: number }>({
-    symbol: '600519.SH',
-    nonce: 0,
-  });
+  const [activeSymbol, setActiveSymbol] = useState<string>(() => readInitialActiveSymbol());
+  const [recentSymbols, setRecentSymbols] = useState<string[]>(() =>
+    readInitialRecentSymbols(readInitialActiveSymbol()),
+  );
+  const [symbolSyncNonce, setSymbolSyncNonce] = useState(0);
   const [intelligenceTarget, setIntelligenceTarget] = useState<{
-    symbol: string;
     subTab: HubSubTab | null;
     sourceLabel: string | null;
     context: TerminalResearchContext | null;
     nonce: number;
   }>({
-    symbol: '600036.SH',
     subTab: null,
     sourceLabel: null,
     context: null,
@@ -80,14 +113,30 @@ export default function App() {
     sector: null,
     nonce: 0,
   });
-  const [quantTarget, setQuantTarget] = useState<{ symbol: string; nonce: number }>({
-    symbol: '600519.SH',
-    nonce: 0,
-  });
+  const [quantJumpNonce, setQuantJumpNonce] = useState(0);
   const [darkMode, setDarkMode] = useState(false);
   const [systemStatus, setSystemStatus] = useState<SystemStatusPayload | null>(null);
   const [statusLoading, setStatusLoading] = useState(true);
   const [statusError, setStatusError] = useState<string | null>(null);
+
+  const commitActiveSymbol = (rawSymbol: string, bumpNonce = false) => {
+    const cleaned = rawSymbol.trim().toUpperCase();
+    if (!cleaned) return;
+    setActiveSymbol(cleaned);
+    setRecentSymbols((prev) => {
+      const next = [cleaned, ...prev.filter((s) => s !== cleaned)].slice(0, 6);
+      try {
+        window.localStorage.setItem(ACTIVE_SYMBOL_STORAGE_KEY, cleaned);
+        window.localStorage.setItem(RECENT_SYMBOLS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+    if (bumpNonce) {
+      setSymbolSyncNonce((n) => n + 1);
+    }
+  };
 
   // Always reset scroll position cleanly on top-level workspace switches
   useEffect(() => {
@@ -96,13 +145,27 @@ export default function App() {
 
   // Direct top-level tab click clears one-shot redirect nonces so sidebar navigation never replays stale jumps
   const handleSelectWorkspaceTab = (tab: WorkspaceTab) => {
-    setIntelligenceTarget((prev) => (prev.nonce > 0 ? { ...prev, subTab: null, sourceLabel: null, context: null, nonce: 0 } : prev));
-    setMarketSectorTarget((prev) => (prev.nonce > 0 ? { ...prev, subTab: null, sector: null, nonce: 0 } : prev));
+    setIntelligenceTarget((prev) =>
+      prev.nonce > 0 ? { ...prev, subTab: null, sourceLabel: null, context: null, nonce: 0 } : prev,
+    );
+    setMarketSectorTarget((prev) =>
+      prev.nonce > 0 ? { ...prev, subTab: null, sector: null, nonce: 0 } : prev,
+    );
+    setQuantJumpNonce(0);
     setActiveTab(tab);
   };
 
-  const handleGlobalSelectStock = (symbol: string) => {
-    setTerminalTarget((prev) => ({ symbol, nonce: prev.nonce + 1 }));
+  // Global top search bar: updates activeSymbol across ALL tabs; if on overview/market-structure jumps to terminal, otherwise updates current tab in place
+  const handleGlobalSearchStock = (symbol: string) => {
+    commitActiveSymbol(symbol, true);
+    if (activeTab === 'overview' || activeTab === 'market-structure') {
+      setActiveTab('terminal');
+    }
+  };
+
+  // Explicit navigation to Market Terminal with a specific stock
+  const handleNavigateToTerminal = (symbol: string) => {
+    commitActiveSymbol(symbol, true);
     setActiveTab('terminal');
   };
 
@@ -111,16 +174,16 @@ export default function App() {
     options?: { subTab?: HubSubTab; sourceLabel?: string },
   ) => {
     if (typeof ctxOrSymbol === 'string') {
+      commitActiveSymbol(ctxOrSymbol, true);
       setIntelligenceTarget((prev) => ({
-        symbol: ctxOrSymbol,
         subTab: options?.subTab ?? 'factor-qa',
         sourceLabel: options?.sourceLabel ?? '大盘与板块',
         context: null,
         nonce: prev.nonce + 1,
       }));
     } else {
+      commitActiveSymbol(ctxOrSymbol.symbol, true);
       setIntelligenceTarget((prev) => ({
-        symbol: ctxOrSymbol.symbol,
         subTab: options?.subTab ?? 'harness',
         sourceLabel: options?.sourceLabel ?? '行情终端',
         context: ctxOrSymbol,
@@ -143,7 +206,8 @@ export default function App() {
   };
 
   const handleNavigateToQuant = (symbol: string) => {
-    setQuantTarget((prev) => ({ symbol, nonce: prev.nonce + 1 }));
+    commitActiveSymbol(symbol, true);
+    setQuantJumpNonce((n) => n + 1);
     setActiveTab('quant');
   };
 
@@ -192,6 +256,51 @@ export default function App() {
             </span>
           </div>
 
+          {/* Unified Global Active Symbol Context Card */}
+          <div
+            data-testid="global-active-symbol-card"
+            className="border-b border-slate-200 bg-slate-50/70 px-4 py-3 dark:border-slate-800 dark:bg-slate-950/50"
+          >
+            <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+              <span>当前联动标的</span>
+              <span className="font-mono text-[10px] text-sky-700 dark:text-sky-400">跨模块同步</span>
+            </div>
+            <div className="mt-1 flex items-baseline justify-between gap-2">
+              <span
+                data-testid="global-active-symbol-value"
+                className="font-mono text-sm font-semibold tracking-tight text-slate-900 tabular-nums dark:text-slate-100"
+              >
+                {activeSymbol}
+              </span>
+              {activeTab !== 'terminal' && (
+                <button
+                  type="button"
+                  onClick={() => handleNavigateToTerminal(activeSymbol)}
+                  className="text-[11px] font-medium text-sky-700 hover:underline dark:text-sky-400"
+                >
+                  看K线 →
+                </button>
+              )}
+            </div>
+            {recentSymbols.length > 1 && (
+              <div className="mt-2 flex flex-wrap gap-1" aria-label="最近切换标的">
+                {recentSymbols
+                  .filter((s) => s !== activeSymbol)
+                  .slice(0, 3)
+                  .map((sym) => (
+                    <button
+                      key={sym}
+                      type="button"
+                      onClick={() => commitActiveSymbol(sym, true)}
+                      className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-600 transition-colors hover:border-sky-400 hover:text-sky-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:border-sky-600 dark:hover:text-sky-300"
+                    >
+                      {sym.slice(0, 6)}
+                    </button>
+                  ))}
+              </div>
+            )}
+          </div>
+
           <nav aria-label="主工作区导航" className="flex-1 space-y-1 p-3">
             {NAV_ITEMS.map((item) => {
               const Icon = item.icon;
@@ -215,16 +324,25 @@ export default function App() {
           </nav>
 
           <div className="border-t border-slate-200 p-4 text-xs dark:border-slate-800">
-            <div className="flex items-center justify-between font-medium text-slate-700 dark:text-slate-300">
+            <div className="flex items-center justify-between gap-2 font-medium text-slate-700 dark:text-slate-300">
               <span>AI 引擎</span>
               <span
-                className={`font-mono ${
-                  systemStatus?.deepseekConfigured
+                className={`truncate font-mono text-[11px] ${
+                  (systemStatus?.llmProviders?.anyConfigured ?? systemStatus?.deepseekConfigured)
                     ? 'text-emerald-700 dark:text-emerald-400'
                     : 'text-amber-700 dark:text-amber-400'
                 }`}
               >
-                {systemStatus?.deepseekConfigured ? systemStatus.deepseekModel : '待配置密钥'}
+                {systemStatus?.llmProviders?.anyConfigured
+                  ? [
+                      systemStatus.llmProviders.deepseek.configured ? 'DeepSeek' : null,
+                      systemStatus.llmProviders.minimax.configured ? 'MiniMax' : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' / ')
+                  : systemStatus?.deepseekConfigured
+                    ? systemStatus.deepseekModel
+                    : '待配置密钥'}
               </span>
             </div>
             <div className="mt-1.5 text-slate-500 dark:text-slate-400">
@@ -253,9 +371,10 @@ export default function App() {
               <StockSearchBar
                 compact
                 clearOnSelect
-                ariaLabel="全局搜股直达行情终端"
-                placeholder="全局搜 A 股：代码 / 名称 / 拼音 (如 002415、茅台、byd)"
-                onSelectSymbol={handleGlobalSelectStock}
+                selectedSymbol={activeSymbol}
+                ariaLabel="全局搜股并跨模块同步当前标的"
+                placeholder={`全局切换标的（当前 ${activeSymbol}）：代码 / 名称 / 拼音`}
+                onSelectSymbol={handleGlobalSearchStock}
               />
             </div>
 
@@ -291,13 +410,21 @@ export default function App() {
 
           {/* Mobile Search Bar */}
           <div className="border-b border-slate-200 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-900 md:hidden">
-            <StockSearchBar
-              compact
-              clearOnSelect
-              ariaLabel="移动端全局搜股"
-              placeholder="搜代码 / 名称 / 拼音直达行情..."
-              onSelectSymbol={handleGlobalSelectStock}
-            />
+            <div className="flex items-center gap-2">
+              <div className="min-w-0 flex-1">
+                <StockSearchBar
+                  compact
+                  clearOnSelect
+                  selectedSymbol={activeSymbol}
+                  ariaLabel="移动端全局搜股"
+                  placeholder={`当前 ${activeSymbol} · 搜代码/名称/拼音切换...`}
+                  onSelectSymbol={handleGlobalSearchStock}
+                />
+              </div>
+              <span className="shrink-0 rounded border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-[11px] font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                {activeSymbol}
+              </span>
+            </div>
           </div>
 
           {/* Mobile Tab Bar */}
@@ -331,21 +458,27 @@ export default function App() {
                 systemStatus={systemStatus}
                 loading={statusLoading}
                 error={statusError}
+                activeSymbol={activeSymbol}
+                recentSymbols={recentSymbols}
+                onSelectSymbol={(sym) => commitActiveSymbol(sym, true)}
                 onRefresh={refreshSystemStatus}
                 onNavigate={handleSelectWorkspaceTab}
+                onNavigateToQuant={handleNavigateToQuant}
+                onNavigateToIntelligence={(sym) =>
+                  handleNavigateToIntelligence(sym, {
+                    subTab: 'stock-forecast',
+                    sourceLabel: '资产与总览',
+                  })
+                }
               />
             )}
             {activeTab === 'terminal' && (
               <MarketTerminalPanel
                 darkMode={darkMode}
-                requestedSymbol={terminalTarget.symbol}
-                requestNonce={terminalTarget.nonce}
+                requestedSymbol={activeSymbol}
+                requestNonce={symbolSyncNonce}
                 tushareConfigured={Boolean(systemStatus?.tushareConfigured)}
-                onSymbolChange={(sym) =>
-                  setTerminalTarget((prev) =>
-                    prev.symbol === sym ? prev : { ...prev, symbol: sym },
-                  )
-                }
+                onSymbolChange={(sym) => commitActiveSymbol(sym, false)}
                 onNavigateToIntelligence={(ctx) =>
                   handleNavigateToIntelligence(ctx, { subTab: 'harness', sourceLabel: '行情终端' })
                 }
@@ -373,10 +506,11 @@ export default function App() {
               <MarketSectorPanel
                 deepseekConfigured={Boolean(systemStatus?.deepseekConfigured)}
                 deepseekModel={systemStatus?.deepseekModel ?? 'deepseek-chat'}
+                llmProviders={systemStatus?.llmProviders}
                 requestedSubTab={marketSectorTarget.subTab}
                 requestedSector={marketSectorTarget.sector}
                 requestNonce={marketSectorTarget.nonce}
-                onNavigateToTerminal={handleGlobalSelectStock}
+                onNavigateToTerminal={handleNavigateToTerminal}
                 onNavigateToIntelligence={(sym, subTab) =>
                   handleNavigateToIntelligence(sym, {
                     subTab: subTab ?? 'stock-forecast',
@@ -387,19 +521,24 @@ export default function App() {
             )}
             {activeTab === 'intelligence' && (
               <IntelligenceHubPanel
-                requestedSymbol={intelligenceTarget.symbol}
+                requestedSymbol={activeSymbol}
                 requestedSubTab={intelligenceTarget.subTab}
                 requestedSourceLabel={intelligenceTarget.sourceLabel}
                 requestedContext={intelligenceTarget.context}
                 requestNonce={intelligenceTarget.nonce}
-                onNavigateToTerminal={handleGlobalSelectStock}
+                onSymbolChange={(sym) => commitActiveSymbol(sym, false)}
+                onNavigateToTerminal={handleNavigateToTerminal}
+                onOpenLeaderCycle={() =>
+                  handleNavigateToMarketSector({ subTab: 'leader-cycle' })
+                }
               />
             )}
             {activeTab === 'quant' && (
               <QuantValuationPanel
-                requestedSymbol={quantTarget.symbol}
-                requestNonce={quantTarget.nonce}
-                onNavigateToTerminal={handleGlobalSelectStock}
+                requestedSymbol={activeSymbol}
+                requestNonce={quantJumpNonce}
+                onSymbolChange={(sym) => commitActiveSymbol(sym, false)}
+                onNavigateToTerminal={handleNavigateToTerminal}
                 onNavigateToIntelligence={(sym) =>
                   handleNavigateToIntelligence(sym, {
                     subTab: 'stock-forecast',
@@ -411,9 +550,24 @@ export default function App() {
                 }
               />
             )}
-            {activeTab === 'ledger' && <PortfolioLedgerPanel />}
-            {activeTab === 'probe' && <MarketProbePanel />}
-            {activeTab === 'risk-sandbox' && <RiskSandboxPanel />}
+            {activeTab === 'ledger' && (
+              <PortfolioLedgerPanel
+                activeSymbol={activeSymbol}
+                onSymbolChange={(sym) => commitActiveSymbol(sym, false)}
+              />
+            )}
+            {activeTab === 'probe' && (
+              <MarketProbePanel
+                requestedSymbol={activeSymbol}
+                onSymbolChange={(sym) => commitActiveSymbol(sym, false)}
+              />
+            )}
+            {activeTab === 'risk-sandbox' && (
+              <RiskSandboxPanel
+                requestedSymbol={activeSymbol}
+                onSymbolChange={(sym) => commitActiveSymbol(sym, false)}
+              />
+            )}
           </main>
         </div>
       </div>

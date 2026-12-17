@@ -7,6 +7,15 @@ function toNullableNumber(raw: string | undefined): number | null {
 }
 
 /**
+ * Tencent (`qt.gtimg.cn` and `web.ifzq.gtimg.cn`) reports STAR Market (科创板 688xxx/689xxx)
+ * volume in raw SHARES (股), whereas Main/ChiNext/BSE report volume in LOTS (手 = 100 shares).
+ */
+export function isTencentShareVolumeSymbol(symbolOrPrefixed: string): boolean {
+  const s = symbolOrPrefixed.trim().toUpperCase();
+  return /^(SH)?68[89]\d{3}(\.SH)?$/.test(s);
+}
+
+/**
  * Parse Tencent real-time snapshot line:
  * v_sh600519="1~贵州茅台~600519~1532.88~1513.00~1518.00~43230~..."
  */
@@ -24,7 +33,13 @@ export function parseTencentQuote(
   const lastPrice = toNullableNumber(parts[3]);
   const prevClose = toNullableNumber(parts[4]);
   const openPrice = toNullableNumber(parts[5]);
-  const volumeLots = toNullableNumber(parts[6]);
+  const rawVol = toNullableNumber(parts[6]);
+  const volumeLots =
+    rawVol !== null
+      ? isTencentShareVolumeSymbol(symbol)
+        ? Math.round(rawVol / 100)
+        : rawVol
+      : null;
   const bid1 = toNullableNumber(parts[9]);
   const ask1 = toNullableNumber(parts[19]);
   const rawTime = parts[30] || '';
@@ -171,6 +186,7 @@ export function parseTencentDailyKline(
   if (!Array.isArray(rawBars)) return [];
 
   const usedQfq = preferredAdjustment === 'QFQ' && Boolean(stockNode[qfqKey]);
+  const divideSharesToLots = isTencentShareVolumeSymbol(prefixedSymbol);
   const bars: DailyBar[] = [];
   for (const row of rawBars) {
     if (!Array.isArray(row) || row.length < 6) continue;
@@ -179,10 +195,11 @@ export function parseTencentDailyKline(
     const close = Number(row[2]);
     const high = Number(row[3]);
     const low = Number(row[4]);
-    const volumeLots = Number(row[5]);
-    if ([open, close, high, low, volumeLots].some((n) => !Number.isFinite(n))) {
+    const rawVol = Number(row[5]);
+    if ([open, close, high, low, rawVol].some((n) => !Number.isFinite(n))) {
       continue;
     }
+    const volumeLots = divideSharesToLots ? Math.round(rawVol / 100) : rawVol;
     bars.push({
       date,
       open,
@@ -195,6 +212,41 @@ export function parseTencentDailyKline(
       source: usedQfq
         ? '腾讯前复权 K 线 (web.ifzq.gtimg.cn)'
         : '腾讯不复权 K 线 (web.ifzq.gtimg.cn)',
+    });
+  }
+  return bars;
+}
+
+/**
+ * Parse Sina Finance daily K-line JSON array (`CN_MarketData.getKLineData`).
+ * Used as a real public fallback for indices like 北证50 (bj899050) where Tencent fqkline returns empty.
+ */
+export function parseSinaDailyKline(rawJson: unknown): DailyBar[] {
+  if (!Array.isArray(rawJson)) return [];
+  const bars: DailyBar[] = [];
+  for (const item of rawJson) {
+    if (!item || typeof item !== 'object') continue;
+    const r = item as Record<string, unknown>;
+    const date = String(r.day ?? '').trim().slice(0, 10);
+    const open = Number(r.open);
+    const high = Number(r.high);
+    const low = Number(r.low);
+    const close = Number(r.close);
+    const rawVolShares = Number(r.volume);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || [open, high, low, close].some((n) => !Number.isFinite(n) || n <= 0)) {
+      continue;
+    }
+    const volumeLots = Number.isFinite(rawVolShares) && rawVolShares >= 0 ? Math.round(rawVolShares / 100) : 0;
+    bars.push({
+      date,
+      open,
+      close,
+      high,
+      low,
+      volumeLots,
+      adjustment: 'NONE',
+      origin: 'REAL_PUBLIC_PROBE',
+      source: '新浪日线 K 线 (money.finance.sina.com.cn)',
     });
   }
   return bars;

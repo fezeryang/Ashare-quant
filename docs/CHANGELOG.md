@@ -1,5 +1,132 @@
 # CHANGELOG.md — Investment OS 变更记录
 
+## [0.9.11-prod] - 2026-12-17
+
+### 在线模型目录拉取、端点自动探测与实机连通性验证（Added & Verified）
+- **在线拉取可用模型与实测验证通道（`src/domain/types.ts`, `src/server/aiHarnessService.ts`, `server.ts`, `src/components/OverviewPanel.tsx`）**：
+  - 新增 `probeLlmProviderConnection`、`bootstrapLlmModelCatalogs` 与 `POST /api/system/llm-probe`，支持从上游 `/models` 拉取可用模型、按服务商归属自动过滤跨商别名并同步更新运行期 `availableModels` / `modelOptions`；当未手动固定接口域名时，自动探测官方国内/国际与 OpenAI/Anthropic 端点并缓存实测可用端点（MiniMax 命中 `https://api.minimaxi.com/v1`），再通过真实流式补全（`max_tokens: 1024`）核验回复与思考能力。
+  - 在总览「AI 推理与分析引擎」卡片内置服务商选择与「拉取并验证连通」按钮，直观展示耗时、实际端点、实测回复与线上拉取列表。
+- **扩展全站 MiniMax 套餐线上模型支持（`src/core/harnessGuard.ts`, `src/components/common/LlmModelControls.tsx`）**：
+  - 依据线上真实拉取目录扩展白名单与全站下拉选择器，纳入 **`MiniMax-M4`**、**`MiniMax-M3.1-Flash`**、**`MiniMax-M3`**、`MiniMax-M2.7`、`MiniMax-M2.7-highspeed`、`MiniMax-M2.5`、`MiniMax-M2.5-highspeed`、`MiniMax-M2.1`、`MiniMax-M2.1-highspeed`、`MiniMax-M2`。
+- **实盘验证**：`npm test` **128/128** 全部通过；实机端到端测通上述 MiniMax 新旧型号与 `deepseek-v4-pro`；Playwright 实测总览「拉取并验证连通」及「大盘与板块」模型选择器零报错通过。
+
+## [0.9.10-prod] - 2026-12-17
+
+### 根治 AI 超时、接入 MiniMax 套餐、统一思考度与通俗大白话解释规范（Fixed & Upgraded）
+- **根治 `>120s` 深度推理超时（`src/server/aiHarnessService.ts`, `src/server/aiDeliberationService.ts`, `src/server/marketSectorService.ts`, `src/server/leaderCycleService.ts`, `src/server/shortTermRadarService.ts`, `src/server/stockPredictiveService.ts`, `src/server/intelligenceQaService.ts`）**：
+  - 将 `callLlmChatCompletions` 全面重构为上游 **SSE 流式读取（`stream: true`）**，引入 **150 秒空包看门狗**（每次收到模型文本或思考链 chunk 自动重置计时）与 `300s`/`360s` 总墙上限，并将流式心跳增量回调（`onDelta`）透传至前台与后台任务进度，彻底消除复杂多源深度推理卡在 120s 被中断的问题。
+- **接入 MiniMax 套餐（Token Plan / Coding Plan）双协议模型（`.env.example`, `src/domain/types.ts`, `src/core/harnessGuard.ts`, `src/server/aiHarnessService.ts`, `server.ts`）**：
+  - 新增 `MINIMAX_ALLOWLIST_MODELS`（`MiniMax-M2.7`、`MiniMax-M2.7-highspeed`、`MiniMax-M2.5`）及服务商自动路由（`inferProviderForModel`），同时兼容 **OpenAI 协议（`/v1/chat/completions`，`reasoning_split: true`、`reasoning_effort`）** 与 **Anthropic 协议（`/anthropic/v1/messages`，`thinking: { type: 'enabled', budget_tokens }`、`output_config: { effort }`）**，所有密钥均在服务端环境变量配置并通过 `/api/system/status`、`/api/intelligence/meta` 输出脱敏状态。
+- **全 AI 模块统一「思考度 (`thinkingEffort`)」与通俗大白话防造词规范（`src/core/harnessGuard.ts`, `src/core/aiDeliberation.ts`, `src/core/leaderCycleEngine.ts`, `src/components/common/LlmModelControls.tsx`, `src/components/*`）**：
+  - 所有 7 大 AI 引擎、Express API 与前端界面（总览、后台 AI 研判状态条、大盘与板块 AI 工作台、板块抽屉与可视化图谱、龙头周期工作台、DeepSeek/MiniMax 投研情报、短线雷达、个股 360° 预测、中短线因子问答、研报视图）统一集成 `LlmModelSelect`、`ThinkingEffortSelect`（`轻度快答`/`均衡思考`/`深度推演`/`极限深推`）与可折叠 `LlmReasoningSummaryBox` 展示思考过程摘要。
+  - 全面注入 `PLAIN_CHINESE_EXPLANATION_POLICY`，强制要求用日常大白话解释因果逻辑与触发条件，严禁 AI 自造晦涩黑话或空洞短语；移除多处界面的 `truncate` 截断，并在界面为 `VWAP20`、`PIT`、`ATR`、`Reverse DCF`、`E[R]` 补充通俗中文括号解释。
+- **全量验证**：`npm test` 扩展至 **127/127** 全部通过（新增流式 SSE、空包看门狗、MiniMax 双协议载荷与安全护栏回归单测）；`tsc --noEmit` 与 `vite build` 通过；Playwright 桌面 (`1440×900`) 与移动端 (`390×844`) 实测全模块多模型/思考度控件渲染正常、零控制台错误、零横向溢出。
+
+## [0.9.9-prod] - 2026-12-16
+
+### 严苛实盘审计缺陷全量根治（Fixed & Hardened — 「大盘与板块」全 5 子页签）
+- **根治 P0-1 东财公开模式缺失 5 日全市场历史横截面（`src/server/eastmoneyFullMarketService.ts`, `src/server/storage.ts`, `src/core/shortTermLeaderEngine.ts`）**：
+  - 新增 SQLite `market_daily_cross_sections` 持久化表（保留近 12 个交易日）与 `fetchRecentHistoricalTradeDates` / `fetchHistoricalCrossSectionForDate`（经 `RPT_DMSK_TS_STOCKEVALUATE` 实盘拉取前 4 个交易日全 A 股真实涨跌幅、收盘价与成交额，叠加当日 `RPT_DMSK_TS_STOCKNEW` 构成完整 5 个真实交易日序列 `2026-12-10 ~ 2026-12-16`），使 126 个行业板块 3 日/5 日动量、量能变化（`turnoverDeltaPct`）、双环追涨溢价（`O-1`）、抄底止跌率（`O-2`）与全市场 5 日相对量比（`0.90x`）全部基于真实历史实盘计算，彻底消除空值与退化。
+- **根治 P0-2 零伪造可视化违规与伪造日内 OHLC 收盘位（`src/core/marketSectorVisuals.ts`, `src/components/market-structure/SectorQuantFingerprint.tsx`, `src/components/market-structure/AdaptiveStrategyDashboard.tsx`, `src/server/eastmoneyFullMarketService.ts`, `src/core/marketSectorEngine.ts`, `src/domain/types.ts`）**：
+  - 彻底清除 `marketSectorVisuals.ts` 中缺失数据时回退伪造 `MOMENTUM_3D` `P100`、线性伪造 `5日→3日→当日` 斜率与伪造双环二维红点 `(0, 50)` 的逻辑；改为严格可空类型与 `hasLiveCoordinates: false` / `'历史数据不足'` 诚实披露。
+  - 在 `eastmoneyFullMarketService.ts` 接入腾讯 `qt.gtimg.cn` 批量实时 OHLC 覆盖（自动为约 220 只核心活跃/涨跌停/前排股补齐真实开高低收与量比并标记 `hasRealIntradayOhlc: true`），对未覆盖标的显式标记 `hasRealIntradayOhlc: false` 且严禁由虚构振幅推算 `closePositionInRange`、大长腿/炸板或日内承接。
+- **根治 P0-3 `asking 人气超跌体检` 推荐封死跌停股（`src/core/marketSectorEngine.ts`）**：
+  - 在 `evaluateOversoldBounceCandidate` 新增铁律硬否决：当日跌停封死（`isLimitDown`）或缺失真实 5 日跌幅（`fiveDayPctChg === null`）的标的一律直接剔除；修正主板枚举判断为 `'SH_MAIN'`/`'SZ_MAIN'` 恢复 A-B8 巨量近跌停扣分红线，且严禁将跌停股标注为 `'人气超跌观察'`；2026-12-16 实盘体检榜跌停股归零（`利通电子 -10.00%` 已剔除，榜首为真实 5 日急撤后企稳承接的 `拓维信息 +3.31%` 与 `华胜天成 +0.55%`）。
+- **根治 P0-4 科创板 `688xxx`/`689xxx` 腾讯行情/K 线成交量 100 倍虚高（`src/core/parsers.ts`, `src/server/marketSectorService.ts`, `src/server/storage.ts`）**：
+  - 识别腾讯对科创板以「股」而非「手」回报成交量的口径差异（`isTencentShareVolumeSymbol`），在 `parseTencentQuote`、`parseTencentDailyKline` 与 `marketSectorService.ts` 统一归一化为「手」，并在 `storage.ts` `initSchema` 加入幂等一次性 SQLite `daily_bars` 历史脏数据修复；`半导体` 板块总成交额恢复真实 `2,023亿`（彻底消除 `源杰科技` 虚高 100 倍失真）。
+- **根治 P1-1/P1-2/P1-3 ST 涨跌停口径统一、板块量能语义严谨性、北证 50 缺失 K 线与龙头周期同步提速（`src/core/marketSectorEngine.ts`, `src/components/market-structure/BroadMarketIndexStrip.tsx`, `src/core/leaderCycleEngine.ts`, `src/server/leaderCycleService.ts`, `src/core/aiDeliberation.ts`）**：
+  - 全市场宽度主数字统一为非 ST 涨停/跌停（实测 `32 / 26`）并同行显式披露 `(+ST 6)` / `(+ST 16)`，与「龙头周期」口径严格一致；板块状态判定不再在 `turnoverDeltaPct` 缺失或为正时盲目贴 `'缩量弱修复'`。
+  - 为 `北证50 (899050.BJ)` 接入新浪 25 日 K 线回退（实测补齐 20 日走势线、`MA5 821.48`、`MA20 819.70`、`5日 +1.46%`、`量比 0.87x`），并修复 `marketSectorService.ts` `rawTradeDates.length === 0` 未回退公开通道的断路。
+  - 重构 `leaderCycleService.ts`：采用批量 `fetchMultiDayStockMainFlows` 与直连腾讯→新浪快速 K 线通道（移除 30 秒 Tushare 重试阻塞），全量同步耗时由 **262 秒骤降至 14.0 秒**，全部 32 只老龙头与新候选实现 **32/32 (100%)** 20 日 K 线、VWAP20、10 日轨迹与 5 日个股主力资金全覆盖（`knownDataGaps: []`）。
+  - 收紧 `aiDeliberation.ts` `deepseek-v4-pro` 批次（12 核心板块 / 14 代表股）与 `NULL DATA INTEGRITY` 系统指令（禁止将空值回退为 `50` 或误读为零动量）；实机验证后台 `deepseek-v4-pro` 完整跑通并结合真实 5 日数据完成 19 处纠偏（如将 `能源金属` 纠偏为 `放量底部启动 [支流]`）。
+- **全量自动化测试、2026-12-16 实盘 API 与 Playwright 浏览器验证**：`npm test` 扩展至 **125/125** 全部通过（新增科创板成交量归一化、零伪造可空指纹/坐标与超跌跌停硬否决/非 ST 口径回归单测）；Playwright 桌面 (`1440×900`) 与移动端 (`390×844`) 实测「大盘与板块」全 5 子页签零控制台错误、零横向溢出。
+
+## [0.9.8-prod] - 2026-12-16
+
+### 修复与深度升级（Fixed & Upgraded）
+- **根治「短线龙头与情绪预判」后台 AI 研判“尚无已落盘快照”异常（`src/server/shortTermRadarService.ts`, `src/server/aiDeliberationService.ts`, `server.ts`, `src/components/common/AiDeliberationStatusBar.tsx`, `src/components/intelligence/ShortTermRadarSubPanel.tsx`, `src/components/MarketSectorPanel.tsx`）**：
+  - 修复 `syncShortTermRadar` 在 Tushare 返回空 `rawTradeDates` 时未回退至东财全市场公开通道（`syncViaEastmoneyPublicFallback`）的断路隐患；确保全市场公开兜底与缓存恢复路径均完整落盘 SQLite 并自动调用 `maybeAutoEnqueueDeliberation(store, 'SHORT_TERM_ROLES')` 与 `enrichShortTermRadarSnapshotWithAiDeliberation`。
+  - 新增 `ensureSnapshotAndEnqueueDeliberationJob`（接入 `POST /api/ai-deliberation/trigger`）：当用户点击启动后台研判时，若库内尚无目标快照，先诚实执行真实全市场同步落盘再入队 `deepseek-v4-pro` 异步推演（如全部外部通道不可达则诚实报错，绝不伪造结论）；前端 `AiDeliberationStatusBar` 新增 `syncKey` 联动，同步成功后自动清除过期失败提示，不再出现“已同步仍报无快照”。
+- **「大盘与板块 → 龙头周期与新旧切换」突破“单日涨停视野”，升级 15 日全波段历史周期引擎与可视化（`src/domain/types.ts`, `src/core/leaderCycleEngine.ts`, `src/server/leaderCycleService.ts`, `src/components/market-structure/LeaderCyclePanel.tsx`）**：
+  - **15 日全波段 + 12 日历史炸板/跌停 + 连板晋级率与非连板趋势中军**：实盘数据采集扩展至近 **15** 个交易日涨停池、近 **12** 个交易日历史炸板/跌停池（逐日核算封板率与 `2+板` 连板晋级率）、20 日全市场两融杠杆，并从 **5,206** 只全 A 股实时横截面自动识别非连板大容量机构趋势中军（`趋势主升中军`，实测捕捉 `天孚通信` 107.1 亿/通信设备、`源杰科技` 83.1 亿/半导体、`三花智控` 45.7 亿/家电零部件Ⅱ、`拓普集团` 33.7 亿/汽车零部件）。
+  - **多日波段脉络、个股 15–20 日历史股性与题材持续度分级**：新增 `historicalCycleContext`（自动识别情绪高点/高度峰值与距今日数、前 5 日→近 3 日涨跌停斜率与连板晋级率趋势、`多日退潮加速段` 等 6 类波段阶段）；逐股补齐 10 日/20 日累计涨幅、近 15 日涨停/炸板/跌停统计、历史股性标签（如 `低位首启(20日<25%)` / `高位加速防兑现` / `趋势主升中军(非连板)`）与 **10 日逐日演变轨迹**（含历史炸板与跌停回溯）；题材卡新增近 10 日微型柱图与 `持续多日主线` / `新题材连日发酵` / `单日脉冲待验证` 分级，严格防止将“单日情绪脉冲”误判为“新周期启动”。
+  - **交互升级与 `deepseek-v4-pro` 多日波段深度研判**：时间轴支持 `近15日全景`/`近6日聚焦` 与 `封板率×晋级率`/`场内外资金` 双模式切换及任意历史日点击读数；新增波段脉络带与 10 日个股演变网格；向 `deepseek-v4-pro` 完整喂入 15 日波段、12 日炸跌停/晋级率、题材连日持续度、个股 20 日涨幅与非连板趋势中军数据。
+- **全量自动化测试、2026-12-16 实盘 API 与 Playwright 浏览器核验**：`npm test` 扩展至 **123/123** 全部通过（新增 `leaderCycleEngine.test.ts` 与 `aiDeliberationService.test.ts` 回归单测）；实机实测短线雷达全市场 5,206 股同步与 `deepseek-v4-pro` 后台研判完成（覆盖 14/18 标的、AI 纠偏 8 处、零报错），实测龙头周期 15 日波段 + 12 日炸跌停 + `deepseek-v4-pro` 深度研判（`旧周期退潮切换期`，`consistencyWarnings: []` 零矛盾）；Playwright 桌面浅/深色 (`1440×900`) 与移动端 (`390×844`) 实测零控制台错误、零横向溢出。
+
+## [0.9.7-prod] - 2026-12-15
+
+### 修复与深度升级（Fixed & Upgraded）
+- **全市场公开实盘数据源重构与 6 股样本饥饿根治（`src/core/eastmoneyFullMarket.ts`, `src/core/eastmoneyFullMarket.test.ts`, `src/server/eastmoneyFullMarketService.ts`, `src/server/marketSectorService.ts`, `src/server/shortTermRadarService.ts`, `src/server/aiDeliberationService.ts`, `src/server/storage.ts`, `src/domain/types.ts`, `src/components/MarketSectorPanel.tsx`, `src/components/intelligence/ShortTermRadarSubPanel.tsx`）**：
+  - **新增东财数据中心全市场公开通道（`FULL_MARKET_EASTMONEY_PUBLIC`）**：直连 `datacenter-web.eastmoney.com` `RPT_DMSK_TS_STOCKNEW`（实测拉取 **5,207** 只真实 A 股当日涨跌、成交额、换手率、真实主力/超大单/大单资金占比、20 日主力成本与机构参与度）、`RPT_F10_BASIC_ORGINFO` 申万二级行业映射（批量落盘 `instruments` 并保留自选标记 `bulkUpsertInstrumentCatalog`）并本地聚合 **126** 个真实行业板块资金流（彻底摆脱 `clist/get` 502 不稳定依赖）；并发采集 `RPT_BILLBOARD_DAILYDETAILSBUY/SELL` 实时龙虎榜（过滤可转债，实测 **77** 只上榜个股，拆解 `机构专用`、`北向资金` 与游资席位）。
+  - **消除「大盘与板块」与「短线雷达」仅 6 只样本的假象**：当 Tushare Token 不可用时，不再退化至仅 6 只自选缓存，而是自动切换至 `FULL_MARKET_EASTMONEY_PUBLIC` 全市场 5,207 只真实股票 + 126 行业 + 真实涨停/炸板/跌停池 + 77 只龙虎榜 + 48 条 7×24 实时快讯，并在后台 AI 深度研判（`maybeAutoEnqueueDeliberation`）检测到历史稀疏缓存时自动触发 `deepseek-v4-pro` 重算。
+- **「龙头周期与新旧切换」6 大数据严谨性与 AI 事实核验根治（`src/core/leaderCycleEngine.ts`, `src/core/leaderCycleEngine.test.ts`, `src/server/leaderCycleService.ts`, `src/components/market-structure/LeaderCyclePanel.tsx`）**：
+  - **修复跨日时区对齐**：修正 `parseEastmoneyZtPool` 在盘前时段的日期漂移（当 `requestedDate > qdateIso` 时自动锚定实际 `qdateIso`），保证涨停池、两市主力资金流（`-183.09亿`）与 5,207 只全市场宽度严格对齐至同一交易日 `2026-12-15`。
+  - **老周期高标不丢票**：此前未进入今日涨停/炸板/跌停池的老周期高标（如 6 板龙头 `西安饮食 000721.SZ`）会被直接丢弃；现通过批量腾讯实时行情（`fetchBatchLiveLeaderQuotes`）+ 东财个股资金流 + 龙虎榜完整补齐（实测精准保留 `西安饮食 000721.SZ`：收盘 `9.97`、`-0.80%`、成交 `20.37亿`、主力 `-2.40亿`、散户 `+2.54亿`、龙虎榜 `机构+1374万 / 北向-1.20亿`）。
+  - **OHLC 涨停交叉核验纠偏（根治假“断板”）**：新增 A 股 OHLC 涨停/跌停核验器（`detectOhlcLimitState`），自动将东财 `getTopicZTPool` 遗漏但收盘实盘触及涨停的高标回补至 `todayBoards`、`dailyTrajectory`、`todayMaxBoards` 与时间轴（如 `华新精科 603370.SH` 由误判“断板”纠偏为实盘 `5板·OHLC核验涨停`）。
+  - **100% 实盘主力资金覆盖与行业别称精准匹配**：老龙头（`18/18`）与新周期候选（`14/14`）全部具备真实主力资金、20 日主力成本与机构参与度，界面彻底清零「主力待补」；新增申万二级 ↔ 东财行业别称匹配（`matchBoardFlowWithAliases`），确保老周期与新周期题材板块均正确关联真实板块主力净流且严格互斥分离。
+  - **诚实多日资金披露与 SQLite 每日归档**：新增 `market_capital_flow_history` 持久化表累计多日主力资金流；当真实归档不足 5 日（`mainFlowDaysCount < 5`）时严禁把单日净流伪装为「近5日主力」，显式返回 `fiveDayMainNetCny: null` 并在界面诚实标注 `当日实盘（已归档 1/5日）`。
+  - **`deepseek-v4-pro` 全量实盘证据喂入、反矛盾核验与前端证据审计条**：将 5,207 只全市场宽度、8 大宽基指数、18 只老龙头 + 14 只新候选完整指标、77 只龙虎榜席位、48 条 `<untrusted_market_news>` 隔离快讯与 `dataAudit.knownDataGaps` 完整喂入 `deepseek-v4-pro`，并新增后置规则审计（`consistencyWarnings` 与 `evidenceAuditNote`）；前端新增无胶囊 **「实盘证据完整度审计」** 状态带、龙虎榜机构/北向/游资标签、`20日主力成本` 与 `机构参与度` 读数。
+- **全量自动化测试、实盘接口、`deepseek-v4-pro` 与 Playwright 浏览器核验**：`npm test` 扩展至 **121/121** 全量通过（新增 `src/core/eastmoneyFullMarket.test.ts` 4 组与 `leaderCycleEngine.test.ts` 2 组 OHLC 核验/一致性审计单测）；实机完成 `2026-12-15` 全链路同步与 **`deepseek-v4-pro`** 周期分析（`旧周期退潮切换期`，精准引用 `西安饮食`、`华新精科` 为 `老周期高位分歧（空间板）`、`半导体 5家首板`、`兆威机电`/`巨轮智能` 龙虎榜与 `-183.09亿` 主力流向，**`consistencyWarnings: []` 零事实矛盾**）；Playwright 桌面浅/深色 (`1440×900`) 与移动端 (`390×844`) 实测零「主力待补」、零横向溢出与零控制台错误。
+
+## [0.9.6-prod] - 2026-12-15
+
+### 新增与升级（Added & Upgraded）
+- **龙头周期状态与新旧龙头切换 6 维交互分析工作台（`src/domain/types.ts`, `src/core/leaderCycleEngine.ts`, `src/core/leaderCycleEngine.test.ts`, `src/server/leaderCycleService.ts`, `src/server/storage.ts`, `server.ts`, `src/components/market-structure/LeaderCyclePanel.tsx`, `src/components/MarketSectorPanel.tsx`, `src/components/intelligence/ShortTermRadarSubPanel.tsx`, `src/components/IntelligenceHubPanel.tsx`, `src/App.tsx`）**：
+  - **100% 真实多日全市场连板梯队与场内外资金采集（严禁虚构报价）**：经严格 HTTPS SSRF 白名单（`assertSafeLeaderCycleUrl`）并发采集近 6 个交易日东方财富全市场涨停梯队池（`getTopicZTPool` 保留历史请求日期并按特征签名去重）、今日炸板池（`getTopicZBPool`）/跌停池（`getTopicDTPool`）/强势股池（`getTopicQSPool`）、150 个行业与概念板块主力资金流（`clist/get`）、两市主力/散户分档资金流（`push2.eastmoney.com/api/qt/stock/fflow/daykline/get`）与全市场两融杠杆资金（`RPTA_RZRQ_LSHJ`），并对老周期高标龙头与新周期潜在龙头并发补齐腾讯 30 日前复权 K 线、个股 10 日主力/散户资金流与个股两融明细；持久化至 SQLite `leader_cycle_snapshots` 与 `leader_cycle_ai_analyses` 表，新增 `GET /api/leader-cycle`、`POST /api/leader-cycle/sync` 与 `POST /api/leader-cycle/analyze`。
+  - **上一周期题材演进 × 潜在新龙头 6 维量化评估引擎**：确定性追踪上一周期高标题材状态（`高位延续` / `分歧换手` / `退潮出清` / `反核修复`）与老龙头个股演进（`连板加速` / `高位放量分歧` / `断板横盘承接` / `反核二波试探` / `退潮破位A杀` / `核按钮跌停`），同时识别新周期发酵题材与新龙头候选（`换手卡位龙头` / `逆势破局首板` / `20cm弹性先锋` / `放量容量中军` / `缩量一字待检验`）；对每只标的核算 **6 大量化维度**（`资金量`、`交易量`、`换手率`、`承接意愿`、`场内外资金`、`筹码状态`），涵盖成交额、主力净流入及占比、5 日量比、健康换手区间、封单比/首封时间/炸板次数、主力 vs 散户剪刀差、个股 5 日两融净买、VWAP20 偏离度、20 日价格分位与 5 日高点回撤。
+  - **`deepseek-v4-pro` 龙头周期切换深度定性**：`POST /api/leader-cycle/analyze` 默认路由 `deepseek-v4-pro`（`COMPLEX_MULTI_SOURCE`），将多日梯队、老龙头演进、新龙头 6 维筹码、场内外资金剪刀差与经 `<untrusted_market_news>` XML 沙箱隔离的 7×24 快讯喂入深度推演，严格校验代码与阶段枚举白名单，输出上一周期老龙头审计、潜在新周期成色判定、场内外资金剪刀差研判、反方接盘陷阱警示、次日证伪红线及逐股 AI 深度定性，严格只读无自动下单。
+  - **可交互全维可视化工作台与跨模块联动**：在「大盘与板块」新增第 2 子页签 **「龙头周期与新旧切换」**，并在「DeepSeek 情报 → 短线龙头与情绪预判」顶栏新增一键直达入口；交付 5 阶段周期状态条、4 列场内外资金 KPI、可点击双联 6 日空间高度/涨停家数 × 场内主力/场外两融 SVG 轨迹图、上一周期 vs 潜在新周期题材分栏筛选卡、支持 3 种坐标轴切换（`换手率 × 承接意愿` / `资金量 × 筹码状态` / `放量倍数 × 综合评分`）与二维防碰撞标签的多维散点博弈象限，以及右侧实时联动的 **6 轴雷达 SVG + 6 维分项进度条 + 近 6 日个股状态演变条 + `deepseek-v4-pro` 个股定性 + 一键看 K 线/深度研判**。
+- **自动化测试、真实实盘与浏览器验证**：`npm test` 扩展至 **115/115** 全量通过（新增 `src/core/leaderCycleEngine.test.ts` 4 组纯引擎与防注入白名单单测）；实机拉通 2026-12-15 全部 5/5 公开通道（6 交易日梯队、今日 40 涨停 / 28 炸板 / 31 跌停、两市主力 `-183.09亿` vs 散户 `+235.81亿`、两融余额 `2.20万亿` / 5 日 `+133.01亿`）并实测 **`deepseek-v4-pro`** 周期推演 `lca-2178d1f5`（`14,067 tokens`，产出 14 只白名单个股深度定性）；Playwright 桌面浅/深色 (`1440×900`) 与移动端 (`390×844`) 实测跨模块跳转、点击历史交易日、切换散点坐标轴、点击散点刷新右侧 6 维雷达、刷新重载持久化、零标签重叠、零横向溢出与零控制台错误。
+
+## [0.9.5-prod] - 2026-12-15
+
+### 新增与升级（Added & Upgraded）
+- **后台异步多源 AI 深度研判与定性纠偏框架（`deepseek-v4-pro` 复杂推演引擎）（`src/domain/types.ts`, `src/core/harnessGuard.ts`, `src/core/aiDeliberation.ts`, `src/core/aiDeliberation.test.ts`, `src/server/aiHarnessService.ts`, `src/server/aiDeliberationService.ts`, `src/server/aiDeliberationService.test.ts`, `src/server/storage.ts`, `src/server/marketSectorService.ts`, `src/server/shortTermRadarService.ts`, `src/server/stockPredictiveService.ts`, `src/server/intelligenceQaService.ts`, `server.ts`）**：
+  - **三层深度研判与来源真伪严格隔离架构**：彻底改造原先直接由单日阈值规则贴上的板块定性（如「缩量弱修复」「龙头领涨分化」「主流」「支流」）与个股战术角色（如「先手潜伏」「真龙核心」「趋势中军」）。第 1 层确定性量价算法显式标注为 `量价初筛 · 待 AI 复核`，严禁伪装成深度结论；第 2 层由独立非阻塞后台 Worker（`POST /api/ai-deliberation/trigger` 立即返回 `202`，按 `(scope, tradeDate)` 自动幂等去重）执行 4 阶段进度落盘并调用 **`deepseek-v4-pro`** 交叉核验多日斜率、成交占比、全行业横截面分位、双环反馈、成分股微观筹码与经 `<untrusted_market_news>` XML 沙箱隔离的 7×24 快讯；第 3 层严格校验白名单与合法枚举并自动核算 `overrodeQuantPreScreen` 纠偏明细后持久化至 SQLite `ai_deliberation_jobs` / `ai_deliberated_verdicts` 表。
+  - **复杂多源任务统一路由 `deepseek-v4-pro`**：新增 `DEEPSEEK_COMPLEX_MODEL = 'deepseek-v4-pro'` 与 `resolveDeepSeekModelForTask('COMPLEX_MULTI_SOURCE' | 'STANDARD_QA')`，自动将后台 AI 定性研判、大盘板块可视化诊断、短线情绪二阶预判、个股 360° 买方 IC 推演及中短线深度研报路由至 `deepseek-v4-pro`（同时保留白名单模型切换），并内置 HTTP 400 参数自动兼容回退机制；当上游 Tushare Token 失效时，自动按真实腾讯公开日线补齐核心缓存（标明 `LOCAL_CACHE_PARTIAL`）而不虚构任何报价。
+  - **全站研判状态条与可交互纠偏溯源组件（`AiDeliberationStatusBar.tsx`, `AiDeliberationBadge.tsx`, `MarketSectorPanel.tsx`, `SectorDetailDrawer.tsx`, `AdaptiveStrategyDashboard.tsx`, `SectorVisualCharts.tsx`, `MarketSectorAiWorkbench.tsx`, `ShortTermRadarSubPanel.tsx`, `StockPredictiveForecastSubPanel.tsx`, `MidShortFactorQaSubPanel.tsx`, `IntelligenceHubPanel.tsx`）**：
+    - 在「大盘与板块」与「DeepSeek 情报 → 短线龙头与情绪预判」顶部挂载实时后台研判状态条（支持 2 秒轮询 4 阶段进度、切换页面不中断、`deepseek-v4-pro` 模型选择、覆盖率与 AI 纠偏计数、诚实失败披露）；
+    - 交付可交互 `SectorDeliberationCard` 与 `StockRoleDeliberationBadge`：已研判标的展示 `AI 深度定性`、置信度、中文格式化交叉佐证、证伪红线与「`量价初筛 → AI 深度定性`」纠偏对照卡（含纠偏逻辑）；未研判标的诚实显示 `初筛：... (待AI复核)`；AI 覆盖自动同步回写至热点四层矩阵、板块列表与气泡/柱图检视条。
+- **自动化测试、真实 `deepseek-v4-pro` 后台实测与全端浏览器验证**：`npm test` 扩展至 **111/111** 全部通过（新增 `src/core/aiDeliberation.test.ts` 4 组纯核心单测与 `src/server/aiDeliberationService.test.ts` 2 组后台任务持久化与失败诚实披露集成测试）；实机跑通 `deepseek-v4-pro` 后台任务 `aid-ms-cc999147`（完成 5 个板块与 5 只代表股研判，实际纠偏 7 处简单量化初筛标签，如将「新能源汽车」从 `阴跌缩量失血 [退潮观察]` 纠偏为 `高位分歧震荡 [次主流]`）；Playwright 桌面浅/深色 (`1440x900`) 与移动端 (`390x844`) 实测交互展开、刷新重载持久化、中文佐证格式化、移动端零横向溢出与零控制台错误。
+
+## [0.9.4-prod] - 2026-12-14
+
+### 新增与升级（Added & Upgraded）
+- **「大盘与板块」深度 AI 可视化研判图谱套件与客观/AI 严格分层重构（`src/domain/types.ts`, `src/core/marketSectorVisuals.ts`, `src/core/marketSectorVisuals.test.ts`, `src/server/marketSectorService.ts`, `src/server/marketSectorService.test.ts`, `src/components/market-structure/SectorQuantFingerprint.tsx`, `src/components/market-structure/SectorAiVisualBoard.tsx`, `src/components/market-structure/SectorDetailDrawer.tsx`, `src/components/market-structure/MarketSectorAiWorkbench.tsx`, `src/components/market-structure/AdaptiveStrategyDashboard.tsx`, `src/components/MarketSectorPanel.tsx`）**：
+  - **消除浅层文字定性，明确区分「客观量价基线」与「DeepSeek AI 深度研判」**：重构右侧 `SectorDetailDrawer` 顶栏与 `AdaptiveStrategyDashboard` 标题，明确声明未经 AI 深度推演前仅展示客观统计基线，严禁将简单单日规则句式伪装为深度投资结论。
+  - **板块 109 行业客观量价分位指纹（`SectorQuantFingerprint.tsx`）**：新增 5 条可交互全行业横截面分位条（`当日强弱分位` / `板块宽度分位` / `成交资金占比` / `3日动量分位` / `内部分化极差`，标示 50% 市场中位线与悬停/点击同业对比依据）、居中双向 `权重 vs 题材偏度` 标尺、`5日均 → 3日均 → 当日` 动量加速度交互折线及炸板率/一字通道慎追微观统计。
+  - **双环量价二维周期坐标图（`AdaptiveStrategyDashboard.tsx`）**：在「大盘与轮动全景」中以交互式 SVG 2D 四象限图（`追涨环次日溢价 × 抄底环止跌率`）落点呈现今日实盘周期坐标，支持点击 4 个象限对照切换执行纪律并一键直达 DeepSeek AI 可视化图谱。
+  - **DeepSeek 多维证据升级与结构化可视化输出（`marketSectorService.ts`）**：向 DeepSeek 注入聚焦板块的 109 行业分位指纹、8 领涨 + 8 领跌成分股完整微观量价结构及经 `<untrusted_market_news>` 隔离的真实 7×24 快讯，要求返回 `visualBoard`（宏观五维评分、资金轮动流向、次日 3 情景条件推演、风险概率×冲击矩阵）及单板块 `dimensionScores`、`stockVerdicts`、`scenarioTriggers` 并落盘 SQLite；对旧版纯文本归档诚实展示重跑提示，绝不编造 AI 分数。
+  - **目的适配、可交互 AI 研判图谱套件（`SectorAiVisualBoard.tsx`）**：全面取代右侧抽屉与 AI 工作台的纯文本堆砌，交付：① 可对比切换（板块 vs 大盘基准）的 **AI 五维雷达 + 因子条**（点击查看量化依据与证据指标）；② 带防碰撞标签与快切芯片的 **AI 成分股胜率 × 风险博弈象限**（点击个股查看角色/临界位并一键跳转 K 线或 360° 深研）；③ 线宽编码强度的 **SVG 资金轮动桑基流向图**（点击流向带查看成交证据并一键深拆目标板块）；④ **比例概率条驱动的次日条件情景推演板**（切换触发/动作/证伪红线与观察锚）；⑤ **反方排雷 · 风险概率 × 冲击二维矩阵**（自动微偏防重叠，点击节点查看防御动作与波及板块）。长篇文字报告与文字摘录默认折叠按需展开。
+- **自动化测试与真实浏览器实测**：`npm test` 扩展至 **105/105** 全量通过（新增 `src/core/marketSectorVisuals.test.ts` 4 组纯函数单测并扩展 `marketSectorService.test.ts` 覆盖 `visualBoard` 与 SQLite 回读）；Playwright 实机在桌面浅/深色 (`1440x900`) 与移动端 (`390x844`) 触发真实 DeepSeek 推演（`火力发电` 完整返回 6 大可视化模块），验证全部交互图谱、旧版归档诚实提示、移动端零溢出与零控制台错误。
+
+## [0.9.3-prod] - 2026-12-14
+
+### 新增与升级（Added & Upgraded）
+- **全局当前联动标的上下文（跨全站 8 大工作台自动同步，无需重复输入）（`src/App.tsx`, `src/components/OverviewPanel.tsx`, `src/components/MarketTerminalPanel.tsx`, `src/components/IntelligenceHubPanel.tsx`, `src/components/QuantValuationPanel.tsx`, `src/components/PortfolioLedgerPanel.tsx`, `src/components/MarketProbePanel.tsx`, `src/components/RiskSandboxPanel.tsx`）**：
+  - 将原先割裂的模块局部标的统一收口为 `activeSymbol` + `recentSymbols` 单一全局状态，并通过 `localStorage`（`investment-os:active-symbol` / `investment-os:recent-symbols`）持久化跨会话恢复。
+  - 在「资产与总览」首页新增全局联动标的条（带快捷切换与 `行情 K 线 →` / `三表与估值带 →` / `DeepSeek 360° →` 一键直达）、在桌面侧边栏新增「当前联动标的」紧凑卡与最近 3 只快切芯片、在顶栏/移动端全局搜索框实时同步选定标的；在任一页面选中股票后，切换至行情终端、DeepSeek 情报、量化与估值、组合账簿、接口探测或事前风控试算均自动带入当前标的。
+- **核心图表悬停交互、时间周期缩放与副图指标联动对齐（`src/core/chartAnalytics.ts`, `src/core/chartAnalytics.test.ts`, `src/components/MarketTerminalPanel.tsx`, `src/components/quant/ValuationBandChart.tsx`, `src/components/QuantValuationPanel.tsx`, `src/components/market-structure/SectorVisualCharts.tsx`, `server.ts`）**：
+  - **行情终端 K 线（`MarketTerminalPanel.tsx`）**：新增顶部实时十字准星 OHLCV + MA/BOLL + 副图指标读数条（`kline-crosshair-hud`）、视野时间周期缩放按钮（`近1月`/`近3月`/`近6月`/`近1年`/`全部`）及与主 K 线双向同步可见区间与十字准星的下置副图（`MACD(12,26,9)` / `RSI(14)` / `KDJ(9,3,3)` / `收起副图`）；行业分布升级为可点击热力着色的板块瓦片。
+  - **量化估值带与三表财务趋势联动图（`ValuationBandChart.tsx`, `QuantValuationPanel.tsx`, `GET /api/terminal/bars`）**：新增本地 SQLite 毫秒级日线接口 `GET /api/terminal/bars` 消除估值页加载阻塞；交付双联交互式「股价与估值带」（严格 PIT `disclosedDate <= 交易日` 对齐的 `PE ±1σ` 价格带 + DCF 敏感性区间 + 悬停 5×5 DCF 矩阵实时情景预览线 + X 轴对齐下置 PIT `PE`/`PB` 副图 + `近3月`/`近6月`/`近1年`/`全部` 缩放）与「三表财务趋势」（`近4期`/`近8期`/`全部报告期` 营收/归母净利/FCF 分组柱图 + 对齐下置毛利率/净利率/ROE 曲线 + 与下方三表明细行双向悬停高亮）；升级因子回测净值曲线为双联「净值曲线 + 实时动态回撤」交互缩放图（支持费后/费前切换与同步十字准星读数）。
+  - **大盘板块热力方阵与四象限联动（`SectorVisualCharts.tsx`）**：新增「板块热力图 / 四象限图」切换，热力图支持按 `当日涨跌`/`3日动量`/`上涨占比` 着色与 `全部`/`成交Top20`/`领涨`/`领跌` 筛选、大权重行业自动跨格呈现，并与左侧领涨/领跌 Top 10 榜单实现双向悬停高亮联动与底部读数条一键深拆。
+- **缺陷修复与实机验证**：修复 `ShortTermRadarSubPanel` 东财 7×24 快讯重复 ID 导致的 React key 警告；`npm test` 扩展至 **101/101** 全量通过（新增 `src/core/chartAnalytics.test.ts` 7 组确定性单测）；Playwright 桌面浅/深色 (`1440x900`) 与移动端 (`390x844`) 端到端实测全局标的同步与重载持久化、K 线 HUD/缩放/副图、PIT 估值带与三表趋势图、板块热力图双向联动零控制台错误、零横向溢出。
+
+## [0.9.2-prod] - 2026-12-14
+
+### 新增与升级（Added & Upgraded）
+- **8 源实时 A 股情报采集与买方多维交叉验证引擎（`src/domain/types.ts`, `src/core/stockIntelDossier.ts`, `src/core/stockIntelDossier.test.ts`, `src/server/intelCollectorService.ts`, `src/server/shortTermRadarService.ts`, `src/server/storage.ts`, `server.ts`）**：
+  - 新增 `GET /api/intelligence/stock-dossier`、`POST /api/intelligence/stock-dossier/sync` 与 SQLite `stock_intel_dossiers` 持久化表，严格经由 HTTPS SSRF 白名单（`assertSafeIntelCollectorUrl`）并发采集单只 A 股 8 路真实机构情报：① 主力/超大单/大单/中单/小单近 10 日分档资金流（`push2his.eastmoney.com` `fflow/daykline`）；② 融资融券余额与净买入明细（`RPTA_WEB_RZRQ_GGMX`）；③ 卖方券商研报与 3 年 EPS 一致预期（`reportapi.eastmoney.com` `qType=0`）；④ 大宗交易折溢价与机构专用席位买卖（`RPT_DATA_BLOCKTRADE`）；⑤ 个股专属实时舆情新闻（`search-api-web.eastmoney.com`）；⑥ 机构调研接待纪要（`RPT_ORG_SURVEY`）；⑦ 行业卖方深度研报（`qType=1`）；⑧ 本地巨潮法定公告结构化事件。未命中或不可达通道严格标注 `EMPTY` / `UNAVAILABLE`，零数据虚构。
+  - 扩充全市场 7×24 实时快讯采集（`shortTermRadarService.ts`）：新增东方财富 `fastColumn=101`（宏观政策）与 `fastColumn=103`（全球映射）通道。
+  - 新增确定性 **买方多维交叉核验矩阵（`computeCrossSignalMatrix`）**：在调用大模型之前交叉比对 5 组专业买方维度（主力资金 × 股价顶/底背离、超大单/大宗机构/两融 × 散户筹码交换、Reverse DCF 市场隐含增速 × 卖方 EPS 一致预期差、2026 大盘双环天气 × 板块层级相对强弱、个股新闻 × 公告催化），自动暴露“拉升掩护主力派发”“估值透支卖方预期”等专业买方背离陷阱。
+- **DeepSeek 买方投委会 (IC) 专业推演升级（`src/server/stockPredictiveService.ts`, `src/server/stockPredictiveService.test.ts`, `src/components/intelligence/StockPredictiveForecastSubPanel.tsx`）**：
+  - 将 8 源实时情报（外部新闻/研报/调研统一经 `<untrusted_market_intelligence>` XML 沙箱隔离防提示词注入）与买方交叉核验矩阵完整注入 DeepSeek 个股 360° 推演，新增并持久化专业买方投委会结构化字段：IC 决策评级（`icDecisionRating`）、概率加权期望收益 `E[R]`（`expectedValuePct`）、非共识预期差（`variantPerception`）、资金真相核验（`capitalTruth`）、可交互验证/证伪催化时间轴（`catalystTimeline`）与 30 日事前验尸推演（`preMortemRisk`），仍严格只读、零自动下单。
+- **全站交互式可视化深度升级（`StockIntelDossierPanel.tsx`, `StockPredictiveCockpit.tsx`, `StockPredictiveForecastSubPanel.tsx`, `BroadMarketIndexStrip.tsx`, `SectorVisualCharts.tsx`, `ShortTermVisualBoard.tsx`, `QuantValuationPanel.tsx`, `MarketTerminalPanel.tsx`）**：
+  - **个股 8 源情报档案与资金博弈图（`StockIntelDossierPanel.tsx`）**：嵌入「行情终端 → 全维诊断与前瞻」及「DeepSeek 情报 → 个股360°前瞻预测」，支持 8 通道健康总览、可点击交叉核验矩阵展开买方含义、交互式 10 日分组柱图（`主力 vs 散户` / `超大单 vs 散户` / `两融净买` 切换 + 点击/悬停单日拆解）与 4 路实证标签页（卖方预期/大宗席位/个股舆情/行业研报）。
+  - **行情终端全维诊断与交互盈亏比沙盘（`StockPredictiveCockpit.tsx`）**：5 维评分卡可点击展开深度抽屉并直达关联模块；支撑/压力梯子一键吸附设为模拟止损/目标位；交互式 SVG 1–5D 价格走廊标尺联动只读「交易计划盈亏比 & 2026 双环仓位沙盘」（实时计算潜在盈亏比、盈亏平衡胜率与风险预算仓位上限）。
+  - **大盘板块、短线雷达与 DCF 敏感性矩阵交互增强**：8 大指数新增单卡 20 日悬停读数与「20日归一相对强弱对比」交互 SVG 折线图（可勾选隐藏/显示曲线 + 十字游标）；全市场 11 档涨跌分布直方图支持点击单柱查看左/右尾累计分位；板块轮动四象限支持 `3日动量`/`上涨占比`/`成交容量` X 轴切换、方向过滤、悬停十字准星与检视条一键深拆；短线情绪温度仪表盘支持点击 5 大区间查看战术纪律，主线图谱支持 `共振分`/`涨停数`/`均涨%` 排序，先手散点图支持角色筛选与悬停十字准星；DCF 5×5 `WACC × g` 敏感性矩阵升级为 25 格全可点击交互，点击任意单元格实时展示隐含空间并一键「套用此 (WACC, g) 重算 DCF」。
+- **自动化测试与实机验证**：`npm test` 扩展至 **94/94** 全量通过（新增 `src/core/stockIntelDossier.test.ts` 5 组用例并扩展 `stockPredictiveService.test.ts` 覆盖 SQLite 档案持久化与买方 IC 字段）；实测 `600519.SH` 连通 6/8 实时外网通道（10 日主力资金流、10 日两融、12 篇卖方研报、10 笔大宗含机构席位、10 条个股新闻、6 篇行业研报）与 25 格交互 DCF 矩阵；修复移动端 `390px` 行情终端子页签换行溢出，Playwright 桌面浅/深色 (`1440x900`) 与移动端 (`390x844`) 零控制台错误、零横向溢出。
+
 ## [0.9.1-prod] - 2026-12-13
 
 ### 新增与升级（Added & Upgraded）

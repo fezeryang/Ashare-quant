@@ -16,6 +16,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import type {
+  DailyBar,
   DcfAssumptionInput,
   DcfValuationResult,
   FactorBacktestResult,
@@ -32,8 +33,14 @@ import type {
   QuantLiveScreenerReport,
   ReverseDcfInsight,
 } from '../domain/types';
+import {
+  computeBacktestAlignedSeries,
+  sliceSeriesByZoom,
+  type ChartZoomPreset,
+} from '../core/chartAnalytics';
 import { StockSearchBar } from './StockSearchBar';
 import { QuantLiveScreenerSubPanel } from './quant/QuantLiveScreenerSubPanel';
+import { ValuationBandChart } from './quant/ValuationBandChart';
 
 type SubTab = 'screener' | 'valuation' | 'quant' | 'thesis' | 'optimizer';
 
@@ -91,6 +98,7 @@ function fmtPlainPct(val: number | null, decimals = 2): string {
 interface QuantValuationPanelProps {
   requestedSymbol?: string;
   requestNonce?: number;
+  onSymbolChange?: (symbol: string) => void;
   onNavigateToTerminal?: (symbol: string) => void;
   onNavigateToIntelligence?: (symbol: string) => void;
   onNavigateToMarketSector?: () => void;
@@ -99,6 +107,7 @@ interface QuantValuationPanelProps {
 export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
   requestedSymbol,
   requestNonce = 0,
+  onSymbolChange,
   onNavigateToTerminal,
   onNavigateToIntelligence,
   onNavigateToMarketSector,
@@ -115,6 +124,7 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
   const [valSymbol, setValSymbol] = useState(requestedSymbol || '600519.SH');
   const [pitAsOfDate, setPitAsOfDate] = useState('');
   const [statements, setStatements] = useState<FinancialStatementRecord[]>([]);
+  const [valBars, setValBars] = useState<DailyBar[]>([]);
   const [dcfResult, setDcfResult] = useState<DcfApiResponse | null>(null);
   const [valLoading, setValLoading] = useState(false);
   const [valError, setValError] = useState<string | null>(null);
@@ -128,6 +138,19 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
   const [termGrowthPct, setTermGrowthPct] = useState('2.5');
   const [projYears, setProjYears] = useState('5');
   const [overridePrice, setOverridePrice] = useState('');
+  const [selectedSensCell, setSelectedSensCell] = useState<{
+    waccPct: number;
+    terminalGrowthPct: number;
+    intrinsicValuePerShareCny: number;
+    upsidePct: number | null;
+  } | null>(null);
+  const [hoveredSensCell, setHoveredSensCell] = useState<{
+    waccPct: number;
+    terminalGrowthPct: number;
+    intrinsicValuePerShareCny: number;
+    upsidePct: number | null;
+  } | null>(null);
+  const [hoveredReportDate, setHoveredReportDate] = useState<string | null>(null);
 
   // --- Sub-tab 2: Quant Factor Backtest ---
   const [factors, setFactors] = useState<FactorMetaItem[]>([]);
@@ -197,13 +220,27 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
   const loadLocalFinancialsAndDcf = useCallback(async (sym: string, asOf?: string) => {
     setValLoading(true);
     setValError(null);
+    setSelectedSensCell(null);
+    setHoveredSensCell(null);
     try {
       const qs = asOf ? `?symbol=${encodeURIComponent(sym)}&asOfDate=${encodeURIComponent(asOf)}` : `?symbol=${encodeURIComponent(sym)}`;
-      const finRes = await fetch(`/api/m3/financials${qs}`);
+      const [finRes, barsRes] = await Promise.all([
+        fetch(`/api/m3/financials${qs}`),
+        fetch(`/api/terminal/bars?symbol=${encodeURIComponent(sym)}&timeframe=day&adjustment=QFQ`).catch(
+          () => null,
+        ),
+      ]);
       const finJson = (await finRes.json()) as { statements?: FinancialStatementRecord[]; error?: string };
       if (!finRes.ok) throw new Error(finJson.error || '读取本地财务三表失败');
       const stmts = finJson.statements ?? [];
       setStatements(stmts);
+
+      let loadedBars: DailyBar[] = [];
+      if (barsRes && barsRes.ok) {
+        const barsJson = (await barsRes.json()) as { bars?: DailyBar[] };
+        loadedBars = barsJson.bars ?? [];
+      }
+      setValBars(loadedBars);
 
       if (stmts.length > 0) {
         const dcfResp = await fetch('/api/m3/valuation/dcf', {
@@ -217,6 +254,20 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
         hydrateDcfForm(dcfJson);
       } else {
         setDcfResult(null);
+      }
+
+      // If local SQLite has no daily bars yet, fetch in background without blocking DCF/financials
+      if (loadedBars.length === 0) {
+        void fetch(`/api/terminal/sync?symbol=${encodeURIComponent(sym)}&timeframe=day&adjustment=QFQ`)
+          .then((r) => (r.ok ? r.json() : null))
+          .then((j: { bars?: DailyBar[]; symbol?: string } | null) => {
+            if (j?.bars && j.bars.length > 0) {
+              setValBars(j.bars);
+            }
+          })
+          .catch(() => {
+            // ignore background bar hydration failure
+          });
       }
     } catch (err) {
       setValError(err instanceof Error ? err.message : '加载财务与估值失败');
@@ -244,8 +295,11 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
     }
   };
 
-  const handleRecalculateDcf = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const runDcfCalculation = async (overrideWacc?: number, overrideTermG?: number) => {
+    const nextWacc = overrideWacc ?? Number(waccPct);
+    const nextTermG = overrideTermG ?? Number(termGrowthPct);
+    if (overrideWacc !== undefined) setWaccPct(overrideWacc.toFixed(1));
+    if (overrideTermG !== undefined) setTermGrowthPct(overrideTermG.toFixed(1));
     setValLoading(true);
     setValError(null);
     try {
@@ -260,8 +314,8 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
             netCashCny: Number(netCashBn) * 1e8,
             sharesOutstanding: Number(sharesBn) * 1e8,
             fcfGrowthRatePct: Number(growthPct),
-            waccPct: Number(waccPct),
-            terminalGrowthPct: Number(termGrowthPct),
+            waccPct: nextWacc,
+            terminalGrowthPct: nextTermG,
             projectionYears: Number(projYears),
             currentPriceCny: overridePrice.trim() ? Number(overridePrice) : undefined,
           },
@@ -270,11 +324,17 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
       const json = (await resp.json()) as DcfApiResponse & { error?: string };
       if (!resp.ok) throw new Error(json.error || 'DCF 计算失败');
       setDcfResult(json);
+      setSelectedSensCell(null);
     } catch (err) {
       setValError(err instanceof Error ? err.message : 'DCF 计算失败');
     } finally {
       setValLoading(false);
     }
+  };
+
+  const handleRecalculateDcf = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runDcfCalculation();
   };
 
   const loadFactorMetaAndTheses = useCallback(async () => {
@@ -333,8 +393,11 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
   }, [loadFactorMetaAndTheses, loadLocalFinancialsAndDcf, loadLiveScreener, requestedSymbol]);
 
   useEffect(() => {
-    if (requestNonce > 0 && requestedSymbol) {
+    if (!requestedSymbol) return;
+    if (requestNonce > 0) {
       setSubTab('valuation');
+    }
+    if (requestedSymbol !== valSymbol || requestNonce > 0) {
       setValSymbol(requestedSymbol);
       setNewThesisSymbol(requestedSymbol);
       void loadLocalFinancialsAndDcf(requestedSymbol, pitAsOfDate || undefined);
@@ -388,6 +451,7 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
   const handleOpenValuationForSymbol = (symbol: string) => {
     setValSymbol(symbol);
     setNewThesisSymbol(symbol);
+    onSymbolChange?.(symbol);
     setSubTab('valuation');
     void loadLocalFinancialsAndDcf(symbol, pitAsOfDate || undefined);
   };
@@ -790,6 +854,8 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
                     placeholder="搜代码 / 名称 / 拼音..."
                     onSelectSymbol={(sym) => {
                       setValSymbol(sym);
+                      setNewThesisSymbol(sym);
+                      onSymbolChange?.(sym);
                       loadLocalFinancialsAndDcf(sym, pitAsOfDate || undefined);
                     }}
                   />
@@ -841,6 +907,8 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
                     type="button"
                     onClick={() => {
                       setValSymbol(q.symbol);
+                      setNewThesisSymbol(q.symbol);
+                      onSymbolChange?.(q.symbol);
                       loadLocalFinancialsAndDcf(q.symbol, pitAsOfDate || undefined);
                     }}
                     className={`whitespace-nowrap rounded border px-2.5 py-1 text-xs font-mono transition-colors ${
@@ -928,11 +996,37 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
                 </div>
               )}
 
+              {/* Interactive Multi-Period PIT Valuation Band & Financial Trend Chart */}
+              <ValuationBandChart
+                symbol={valSymbol}
+                secName={statements[0]?.secName}
+                bars={valBars}
+                statements={statements}
+                sharesOutstanding={dcfResult?.assumptions.sharesOutstanding ?? null}
+                dcfCorridor={
+                  dcfResult
+                    ? (() => {
+                        const vals = dcfResult.valuation.sensitivityGrid.map(
+                          (c) => c.intrinsicValuePerShareCny,
+                        );
+                        return {
+                          lowPrice: vals.length > 0 ? Math.min(...vals) : null,
+                          basePrice: dcfResult.valuation.intrinsicValuePerShareCny,
+                          highPrice: vals.length > 0 ? Math.max(...vals) : null,
+                        };
+                      })()
+                    : null
+                }
+                previewDcfScenario={hoveredSensCell ?? selectedSensCell}
+                hoveredReportDate={hoveredReportDate}
+                onHoverReportDate={setHoveredReportDate}
+              />
+
               {/* Standardized Three-Statement Financial Table */}
               <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
                 <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
                   <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    标准化财务三表摘要（利润表 / 资产负债表 / 现金流量表）
+                    标准化财务三表摘要（利润表 / 资产负债表 / 现金流量表 · 悬停行联动上方趋势图）
                   </h2>
                   <span className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                     共 {statements.length} 期 · 单位：亿元人民币
@@ -957,10 +1051,18 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 font-mono tabular-nums dark:divide-slate-800">
-                      {statements.slice(0, 8).map((s) => (
+                      {statements.slice(0, 8).map((s) => {
+                        const isLinkedRow = hoveredReportDate === s.reportDate;
+                        return (
                         <tr
                           key={s.reportDate}
-                          className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
+                          onMouseEnter={() => setHoveredReportDate(s.reportDate)}
+                          onMouseLeave={() => setHoveredReportDate(null)}
+                          className={`transition-colors ${
+                            isLinkedRow
+                              ? 'bg-sky-50/90 dark:bg-sky-950/40'
+                              : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/40'
+                          }`}
                         >
                           <td className="whitespace-nowrap px-3.5 py-2.5 font-sans font-medium text-slate-900 dark:text-slate-100">
                             {s.reportName}
@@ -1002,7 +1104,8 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
                             {fmtPlainPct(s.roePct)}
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -1282,14 +1385,14 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
                       </div>
                     )}
 
-                    {/* 5x5 Sensitivity Grid */}
+                    {/* Interactive 5x5 Sensitivity Grid */}
                     <div>
-                      <div className="mb-2 flex items-center justify-between">
+                      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                         <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                          WACC × 永续增长率 (g) 5×5 每股内在价值敏感性矩阵 (CNY)
+                          WACC × 永续增长率 (g) 5×5 每股内在价值敏感性矩阵 (CNY · 点击任意格情景测算)
                         </h3>
                         <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                          中心格为当前设定参数
+                          深色中心格为当前设定参数 · 点击格可一键套用重算
                         </span>
                       </div>
                       <div className="overflow-x-auto">
@@ -1317,11 +1420,15 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
                                   const isCenter =
                                     Math.abs(w - dcfResult.assumptions.waccPct) < 0.01 &&
                                     Math.abs(g - dcfResult.assumptions.terminalGrowthPct) < 0.01;
+                                  const isSelected =
+                                    selectedSensCell !== null &&
+                                    Math.abs(selectedSensCell.waccPct - w) < 0.01 &&
+                                    Math.abs(selectedSensCell.terminalGrowthPct - g) < 0.01;
                                   const positive = (cell?.upsidePct ?? 0) >= 0;
                                   return (
                                     <td
                                       key={`${w}-${g}`}
-                                      className={`whitespace-nowrap px-2.5 py-2 ${
+                                      className={`whitespace-nowrap p-0 ${
                                         isCenter
                                           ? 'bg-slate-900 font-semibold text-white dark:bg-sky-600'
                                           : cell
@@ -1332,16 +1439,39 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
                                       }`}
                                     >
                                       {cell ? (
-                                        <div>
+                                        <button
+                                          type="button"
+                                          onMouseEnter={() =>
+                                            setHoveredSensCell({
+                                              waccPct: cell.waccPct,
+                                              terminalGrowthPct: cell.terminalGrowthPct,
+                                              intrinsicValuePerShareCny: cell.intrinsicValuePerShareCny,
+                                              upsidePct: cell.upsidePct,
+                                            })
+                                          }
+                                          onMouseLeave={() => setHoveredSensCell(null)}
+                                          onClick={() =>
+                                            setSelectedSensCell({
+                                              waccPct: cell.waccPct,
+                                              terminalGrowthPct: cell.terminalGrowthPct,
+                                              intrinsicValuePerShareCny: cell.intrinsicValuePerShareCny,
+                                              upsidePct: cell.upsidePct,
+                                            })
+                                          }
+                                          className={`block w-full px-2.5 py-2 text-center transition-all hover:opacity-90 focus:outline-none ${
+                                            isSelected ? 'ring-2 ring-inset ring-sky-500' : ''
+                                          }`}
+                                          title={`悬停可在上方估值带实时预览 WACC=${cell.waccPct.toFixed(1)}%, g=${cell.terminalGrowthPct.toFixed(1)}% 情景线；点击锁定重算`}
+                                        >
                                           <div>¥{cell.intrinsicValuePerShareCny.toFixed(2)}</div>
                                           {cell.upsidePct !== null && (
                                             <div className="text-[10px] opacity-80">
                                               {fmtPct(cell.upsidePct, 1)}
                                             </div>
                                           )}
-                                        </div>
+                                        </button>
                                       ) : (
-                                        'N/A'
+                                        <span className="block px-2.5 py-2">N/A</span>
                                       )}
                                     </td>
                                   );
@@ -1351,6 +1481,44 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
                           </tbody>
                         </table>
                       </div>
+
+                      {selectedSensCell && (
+                        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-sky-200 bg-sky-50/50 px-3 py-2 text-xs dark:border-sky-900/60 dark:bg-sky-950/25">
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono tabular-nums text-slate-800 dark:text-slate-200">
+                            <span>
+                              情景参数：<strong>WACC {selectedSensCell.waccPct.toFixed(1)}%</strong> ·{' '}
+                              <strong>g {selectedSensCell.terminalGrowthPct.toFixed(1)}%</strong>
+                            </span>
+                            <span>
+                              内在价值：<strong>¥{selectedSensCell.intrinsicValuePerShareCny.toFixed(2)}</strong>
+                            </span>
+                            {selectedSensCell.upsidePct !== null && (
+                              <span
+                                className={
+                                  selectedSensCell.upsidePct >= 0
+                                    ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                                    : 'font-semibold text-rose-700 dark:text-rose-400'
+                                }
+                              >
+                                隐含空间 {fmtPct(selectedSensCell.upsidePct, 1)}
+                              </span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            disabled={valLoading}
+                            onClick={() =>
+                              void runDcfCalculation(
+                                selectedSensCell.waccPct,
+                                selectedSensCell.terminalGrowthPct,
+                              )
+                            }
+                            className="whitespace-nowrap rounded bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600 dark:hover:bg-sky-500"
+                          >
+                            套用此 (WACC, g) 重算 DCF
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -2331,44 +2499,151 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
 const NavCurveSvg: React.FC<{
   points: FactorBacktestResult['navSeries'];
 }> = ({ points }) => {
-  if (points.length < 2) {
+  const [zoomPreset, setZoomPreset] = useState<ChartZoomPreset>('ALL');
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const [showGross, setShowGross] = useState(false);
+
+  const alignedAll = React.useMemo(() => computeBacktestAlignedSeries(points), [points]);
+  const visible = React.useMemo(
+    () => sliceSeriesByZoom(alignedAll, zoomPreset),
+    [alignedAll, zoomPreset],
+  );
+
+  if (visible.length < 2) {
     return (
       <div className="py-12 text-center text-xs text-slate-500">
         调仓数据点不足，无法绘制净值曲线
       </div>
     );
   }
-  const width = 680;
-  const height = 220;
-  const padL = 44;
-  const padR = 16;
-  const padT = 16;
-  const padB = 28;
-  const innerW = width - padL - padR;
-  const innerH = height - padT - padB;
 
-  const allVals = points.flatMap((p) => [p.strategyNetNav, p.benchmarkNav]);
+  const width = 680;
+  const padL = 48;
+  const padR = 16;
+  const upperTop = 14;
+  const upperH = 156;
+  const gapY = 22;
+  const lowerTop = upperTop + upperH + gapY;
+  const lowerH = 74;
+  const height = lowerTop + lowerH + 24;
+  const innerW = width - padL - padR;
+
+  const allVals = visible.flatMap((p) =>
+    showGross
+      ? [p.strategyNetNav, p.strategyGrossNav, p.benchmarkNav]
+      : [p.strategyNetNav, p.benchmarkNav],
+  );
   const minVal = Math.min(...allVals) * 0.985;
   const maxVal = Math.max(...allVals) * 1.015;
   const span = Math.max(0.01, maxVal - minVal);
 
-  const toX = (idx: number) => padL + (idx / Math.max(1, points.length - 1)) * innerW;
-  const toY = (v: number) => padT + innerH - ((v - minVal) / span) * innerH;
+  const minDd = Math.min(-2, ...visible.map((p) => p.drawdownPct)) * 1.15;
+  const spanDd = Math.max(2, Math.abs(minDd));
 
-  const netPath = points
-    .map((p, idx) => `${idx === 0 ? 'M' : 'L'}${toX(idx).toFixed(1)},${toY(p.strategyNetNav).toFixed(1)}`)
+  const toX = (idx: number) => padL + (idx / Math.max(1, visible.length - 1)) * innerW;
+  const toUpperY = (v: number) => upperTop + upperH - ((v - minVal) / span) * upperH;
+  const toLowerY = (ddPct: number) => lowerTop + (Math.abs(Math.min(0, ddPct)) / spanDd) * lowerH;
+
+  const netPath = visible
+    .map((p, idx) => `${idx === 0 ? 'M' : 'L'}${toX(idx).toFixed(1)},${toUpperY(p.strategyNetNav).toFixed(1)}`)
     .join(' ');
-  const benchPath = points
-    .map((p, idx) => `${idx === 0 ? 'M' : 'L'}${toX(idx).toFixed(1)},${toY(p.benchmarkNav).toFixed(1)}`)
+  const grossPath = visible
+    .map((p, idx) => `${idx === 0 ? 'M' : 'L'}${toX(idx).toFixed(1)},${toUpperY(p.strategyGrossNav).toFixed(1)}`)
     .join(' ');
+  const benchPath = visible
+    .map((p, idx) => `${idx === 0 ? 'M' : 'L'}${toX(idx).toFixed(1)},${toUpperY(p.benchmarkNav).toFixed(1)}`)
+    .join(' ');
+
+  const ddAreaPath = `${visible
+    .map((p, idx) => `${idx === 0 ? 'M' : 'L'}${toX(idx).toFixed(1)},${toLowerY(p.drawdownPct).toFixed(1)}`)
+    .join(' ')} L${toX(visible.length - 1).toFixed(1)},${lowerTop} L${toX(0).toFixed(1)},${lowerTop} Z`;
 
   const ticks = [minVal, (minVal + maxVal) / 2, maxVal];
+  const activeIdx = hoveredIdx !== null && hoveredIdx < visible.length ? hoveredIdx : visible.length - 1;
+  const activePt = visible[activeIdx];
+
+  const handleMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const relX = ((e.clientX - rect.left) / rect.width) * width;
+    const clamped = Math.max(padL, Math.min(padL + innerW, relX));
+    const ratio = (clamped - padL) / innerW;
+    setHoveredIdx(Math.round(ratio * (visible.length - 1)));
+  };
 
   return (
-    <div className="mt-3">
-      <svg viewBox={`0 0 ${width} ${height}`} className="h-56 w-full overflow-visible">
+    <div className="mt-3 space-y-2" data-testid="backtest-interactive-chart">
+      {/* Zoom + Gross Toggle Controls */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <div className="inline-flex rounded border border-slate-200 bg-slate-50 p-0.5 dark:border-slate-700 dark:bg-slate-950">
+          {(['3M', '6M', '1Y', 'ALL'] as const).map((z) => (
+            <button
+              key={z}
+              type="button"
+              onClick={() => {
+                setZoomPreset(z);
+                setHoveredIdx(null);
+              }}
+              className={`rounded px-2 py-0.5 font-mono transition-colors ${
+                zoomPreset === z
+                  ? 'bg-slate-900 text-white dark:bg-sky-600'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
+              }`}
+            >
+              {z === '3M' ? '近3月' : z === '6M' ? '近6月' : z === '1Y' ? '近1年' : '全部'}
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowGross((v) => !v)}
+          className={`rounded border px-2 py-0.5 font-mono transition-colors ${
+            showGross
+              ? 'border-amber-400 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-300'
+              : 'border-slate-200 text-slate-500 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-400'
+          }`}
+        >
+          {showGross ? '已叠加扣费前净值' : '+ 对比扣费前净值'}
+        </button>
+      </div>
+
+      {/* Synchronized Crosshair Readout HUD */}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded border border-slate-200/80 bg-slate-50/75 px-2.5 py-1.5 font-mono text-[11px] tabular-nums dark:border-slate-800 dark:bg-slate-950/60">
+        <span className="font-semibold text-slate-900 dark:text-slate-100">{activePt.date}</span>
+        <span className="text-sky-700 dark:text-sky-400">
+          扣费净值 {activePt.strategyNetNav.toFixed(3)}
+        </span>
+        <span className="text-slate-500 dark:text-slate-400">
+          基准 {activePt.benchmarkNav.toFixed(3)}
+        </span>
+        <span
+          className={
+            activePt.excessReturnPct >= 0
+              ? 'text-emerald-700 dark:text-emerald-400'
+              : 'text-rose-700 dark:text-rose-400'
+          }
+        >
+          超额 {activePt.excessReturnPct >= 0 ? '+' : ''}
+          {activePt.excessReturnPct.toFixed(2)}%
+        </span>
+        <span className="text-rose-600 dark:text-rose-400">
+          回撤 {activePt.drawdownPct.toFixed(2)}%
+        </span>
+        <span className="text-slate-500 dark:text-slate-400">
+          当期换手 {activePt.turnoverPct.toFixed(1)}%
+        </span>
+      </div>
+
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="w-full select-none overflow-visible"
+        role="img"
+        aria-label="扣费后净值曲线与动态回撤双面板联动图"
+        onMouseMove={handleMouseMove}
+        onMouseLeave={() => setHoveredIdx(null)}
+      >
         {ticks.map((t, i) => {
-          const y = toY(t);
+          const y = toUpperY(t);
           return (
             <g key={i}>
               <line
@@ -2396,17 +2671,96 @@ const NavCurveSvg: React.FC<{
           d={benchPath}
           fill="none"
           stroke="currentColor"
-          strokeWidth={1.75}
+          strokeWidth={1.6}
           strokeDasharray="5 4"
           className="text-slate-400 dark:text-slate-500"
         />
+        {showGross && (
+          <path
+            d={grossPath}
+            fill="none"
+            stroke="#f59e0b"
+            strokeWidth={1.5}
+            strokeDasharray="3 2"
+          />
+        )}
         <path
           d={netPath}
           fill="none"
           stroke="currentColor"
-          strokeWidth={2.25}
+          strokeWidth={2.2}
           className="text-sky-600 dark:text-sky-400"
         />
+
+        {/* Lower Synchronized Drawdown Sub-Pane */}
+        <text
+          x={padL}
+          y={lowerTop - 6}
+          className="fill-slate-500 font-mono text-[9.5px] dark:fill-slate-400"
+        >
+          动态回撤副图（% · 与上方净值时间轴严格对齐）
+        </text>
+        <rect
+          x={padL}
+          y={lowerTop}
+          width={innerW}
+          height={lowerH}
+          fill="none"
+          className="stroke-slate-200 dark:stroke-slate-800"
+        />
+        <path d={ddAreaPath} className="fill-rose-500/20 stroke-rose-500 dark:fill-rose-500/25" strokeWidth={1.2} />
+        <text
+          x={padL - 6}
+          y={lowerTop + 8}
+          textAnchor="end"
+          className="fill-slate-500 font-mono text-[9.5px] dark:fill-slate-400"
+        >
+          0%
+        </text>
+        <text
+          x={padL - 6}
+          y={lowerTop + lowerH}
+          textAnchor="end"
+          className="fill-rose-500 font-mono text-[9.5px]"
+        >
+          {minDd.toFixed(1)}%
+        </text>
+
+        {/* Crosshair aligned across both NAV & Drawdown panes */}
+        {hoveredIdx !== null && (
+          <g pointerEvents="none">
+            <line
+              x1={toX(activeIdx)}
+              y1={upperTop}
+              x2={toX(activeIdx)}
+              y2={lowerTop + lowerH}
+              stroke="#0284c7"
+              strokeWidth={1}
+              strokeDasharray="3 2"
+            />
+            <circle
+              cx={toX(activeIdx)}
+              cy={toUpperY(activePt.strategyNetNav)}
+              r={4}
+              className="fill-sky-600 stroke-white dark:fill-sky-400 dark:stroke-slate-900"
+              strokeWidth={1.5}
+            />
+            <circle
+              cx={toX(activeIdx)}
+              cy={toUpperY(activePt.benchmarkNav)}
+              r={3}
+              className="fill-slate-500 stroke-white dark:stroke-slate-900"
+              strokeWidth={1.2}
+            />
+            <circle
+              cx={toX(activeIdx)}
+              cy={toLowerY(activePt.drawdownPct)}
+              r={3.5}
+              className="fill-rose-600 stroke-white dark:stroke-slate-900"
+              strokeWidth={1.2}
+            />
+          </g>
+        )}
 
         <text
           x={padL}
@@ -2414,7 +2768,7 @@ const NavCurveSvg: React.FC<{
           textAnchor="start"
           className="fill-slate-500 font-mono text-[10px] dark:fill-slate-400"
         >
-          {points[0].date}
+          {visible[0].date}
         </text>
         <text
           x={width - padR}
@@ -2422,19 +2776,9 @@ const NavCurveSvg: React.FC<{
           textAnchor="end"
           className="fill-slate-500 font-mono text-[10px] dark:fill-slate-400"
         >
-          {points[points.length - 1].date}
+          {visible[visible.length - 1].date}
         </text>
       </svg>
-      <div className="mt-1 flex items-center justify-end gap-5 font-mono text-[11px] text-slate-600 dark:text-slate-400">
-        <span className="inline-flex items-center gap-1.5">
-          <span className="inline-block h-0.5 w-4 bg-sky-600 dark:bg-sky-400" />
-          策略净值 ({points[points.length - 1].strategyNetNav.toFixed(3)})
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="inline-block h-0.5 w-4 border-t-2 border-dashed border-slate-400" />
-          等权基准 ({points[points.length - 1].benchmarkNav.toFixed(3)})
-        </span>
-      </div>
     </div>
   );
 };

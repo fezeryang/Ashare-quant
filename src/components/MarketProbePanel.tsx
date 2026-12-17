@@ -26,9 +26,18 @@ interface TushareStatusResponse {
   };
 }
 
-export const MarketProbePanel: React.FC = () => {
-  const [symbolInput, setSymbolInput] = useState('600519.SH');
-  const [activeSymbol, setActiveSymbol] = useState('600519.SH');
+interface MarketProbePanelProps {
+  requestedSymbol?: string;
+  onSymbolChange?: (symbol: string) => void;
+}
+
+export const MarketProbePanel: React.FC<MarketProbePanelProps> = ({
+  requestedSymbol,
+  onSymbolChange,
+}) => {
+  const initialSym = requestedSymbol || '600519.SH';
+  const [symbolInput, setSymbolInput] = useState(initialSym);
+  const [activeSymbol, setActiveSymbol] = useState(initialSym);
   const [bundle, setBundle] = useState<MarketProbeBundle | null>(null);
   const [tushareStatus, setTushareStatus] = useState<TushareStatusResponse | null>(null);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
@@ -57,7 +66,9 @@ export const MarketProbePanel: React.FC = () => {
         throw new Error(data.error || `HTTP ${res.status}`);
       }
       setBundle(data as MarketProbeBundle);
-      setActiveSymbol(targetSymbol.toUpperCase());
+      const upper = targetSymbol.toUpperCase();
+      setActiveSymbol(upper);
+      onSymbolChange?.(upper);
       void loadTushareStatus();
     } catch (err) {
       setError(err instanceof Error ? err.message : '探测请求失败');
@@ -89,9 +100,15 @@ export const MarketProbePanel: React.FC = () => {
   };
 
   useEffect(() => {
-    void runProbe('600519.SH');
     void loadTushareStatus();
   }, []);
+
+  useEffect(() => {
+    const nextSym = (requestedSymbol || '600519.SH').toUpperCase();
+    setSymbolInput(nextSym);
+    void runProbe(nextSym);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestedSymbol]);
 
   const snap = bundle?.primarySnapshot;
 

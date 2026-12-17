@@ -69,6 +69,54 @@ export interface RadarVisualAnalyticsStripProps {
   onNavigateToTerminal?: (symbol: string) => void;
 }
 
+const SENTIMENT_ZONES = [
+  {
+    id: 0,
+    range: '0–22',
+    label: '冰点防守',
+    start: 0,
+    end: 22,
+    strokeClass: 'stroke-sky-500/80 dark:stroke-sky-500/70',
+    tactic: '亏钱效应极致释放，空仓/轻仓等待首板冰点试错与核心活口。',
+  },
+  {
+    id: 1,
+    range: '23–40',
+    label: '试探修复',
+    start: 23,
+    end: 40,
+    strokeClass: 'stroke-emerald-500/80 dark:stroke-emerald-500/70',
+    tactic: '局部资金回流，优先聚焦新周期先手潜伏与高承接首板，忌追杂毛。',
+  },
+  {
+    id: 2,
+    range: '41–60',
+    label: '震荡轮动',
+    start: 41,
+    end: 60,
+    strokeClass: 'stroke-amber-400/85 dark:stroke-amber-500/75',
+    tactic: '电风扇轮动特征明显，遵循买在分歧低吸、卖在一致冲高，控制单票仓位。',
+  },
+  {
+    id: 3,
+    range: '61–76',
+    label: '主线聚焦',
+    start: 61,
+    end: 76,
+    strokeClass: 'stroke-orange-500/85 dark:stroke-orange-500/80',
+    tactic: '赚钱效应健康扩散，核心主线龙一与趋势中军具较高溢价，可顺势围绕主线博弈。',
+  },
+  {
+    id: 4,
+    range: '77–100',
+    label: '高潮/过热',
+    start: 77,
+    end: 100,
+    strokeClass: 'stroke-rose-500/90 dark:stroke-rose-500/85',
+    tactic: '情绪一致性高潮，警惕次日强分歧与高位核按钮，去弱留强不盲目顶一字。',
+  },
+];
+
 export const RadarVisualAnalyticsStrip: React.FC<RadarVisualAnalyticsStripProps> = ({
   snapshot,
   onSelectSymbol,
@@ -77,6 +125,16 @@ export const RadarVisualAnalyticsStrip: React.FC<RadarVisualAnalyticsStripProps>
 }) => {
   const sentiment = snapshot.sentiment;
   const score = Math.max(0, Math.min(100, sentiment.sentimentScore ?? 50));
+  const currentZoneIdx = SENTIMENT_ZONES.findIndex((z) => score >= z.start && score <= z.end);
+  const [selectedZoneIdx, setSelectedZoneIdx] = useState<number | null>(null);
+  const activeZone =
+    SENTIMENT_ZONES[selectedZoneIdx ?? (currentZoneIdx >= 0 ? currentZoneIdx : 2)];
+
+  const [sectorSortBy, setSectorSortBy] = useState<'RESONANCE' | 'LIMIT_UP' | 'AVG_PCT'>('RESONANCE');
+  const [scatterRoleFilter, setScatterRoleFilter] = useState<
+    'ALL' | 'PRE_BREAKOUT' | 'MARKET_LEADER' | 'CAPACITY_CORE'
+  >('ALL');
+  const [hoveredScatterSymbol, setHoveredScatterSymbol] = useState<string | null>(null);
 
   // Build scatter points from preBreakout + leaders + capacityCores (deduped by symbol)
   const scatterNodes = useMemo(() => {
@@ -93,18 +151,27 @@ export const RadarVisualAnalyticsStrip: React.FC<RadarVisualAnalyticsStripProps>
         combined.push(item);
       }
     }
-    return combined.slice(0, 26);
-  }, [snapshot]);
+    const filtered =
+      scatterRoleFilter === 'ALL'
+        ? combined
+        : combined.filter((s) =>
+            scatterRoleFilter === 'PRE_BREAKOUT'
+              ? s.role !== 'MARKET_LEADER' && s.role !== 'CAPACITY_CORE'
+              : s.role === scatterRoleFilter,
+          );
+    return filtered.slice(0, 26);
+  }, [snapshot, scatterRoleFilter]);
 
   const [selectedScatterSymbol, setSelectedScatterSymbol] = useState<string | null>(null);
   const activeScatterStock = useMemo(() => {
     if (scatterNodes.length === 0) return null;
-    if (selectedScatterSymbol) {
-      const found = scatterNodes.find((s) => s.symbol === selectedScatterSymbol);
+    const target = hoveredScatterSymbol ?? selectedScatterSymbol;
+    if (target) {
+      const found = scatterNodes.find((s) => s.symbol === target);
       if (found) return found;
     }
-    return snapshot.preBreakoutCandidates[0] ?? scatterNodes[0] ?? null;
-  }, [scatterNodes, selectedScatterSymbol, snapshot.preBreakoutCandidates]);
+    return scatterNodes[0] ?? null;
+  }, [scatterNodes, hoveredScatterSymbol, selectedScatterSymbol]);
 
   // Semi-circle gauge needle math (center 110, 108; radius 78; 180deg -> 0deg)
   const gaugeAngleRad = Math.PI - (score / 100) * Math.PI;
@@ -121,8 +188,20 @@ export const RadarVisualAnalyticsStrip: React.FC<RadarVisualAnalyticsStripProps>
     return `M ${x1.toFixed(1)} ${y1.toFixed(1)} A ${radius} ${radius} 0 0 1 ${x2.toFixed(1)} ${y2.toFixed(1)}`;
   };
 
-  const topSectors = snapshot.mainlineSectors.slice(0, 7);
-  const maxResonance = Math.max(100, ...topSectors.map((s) => s.resonanceScore));
+  const topSectors = useMemo(() => {
+    const sorted = [...snapshot.mainlineSectors].sort((a, b) => {
+      if (sectorSortBy === 'LIMIT_UP') return b.limitUpCount - a.limitUpCount || b.resonanceScore - a.resonanceScore;
+      if (sectorSortBy === 'AVG_PCT') return b.avgPctChg - a.avgPctChg;
+      return b.resonanceScore - a.resonanceScore;
+    });
+    return sorted.slice(0, 7);
+  }, [snapshot.mainlineSectors, sectorSortBy]);
+
+  const maxSectorMetric = useMemo(() => {
+    if (sectorSortBy === 'LIMIT_UP') return Math.max(1, ...topSectors.map((s) => s.limitUpCount));
+    if (sectorSortBy === 'AVG_PCT') return Math.max(1, ...topSectors.map((s) => Math.abs(s.avgPctChg)));
+    return Math.max(100, ...topSectors.map((s) => s.resonanceScore));
+  }, [topSectors, sectorSortBy]);
 
   // Scatter coordinate scaling: X = volExpansion (0.6x..4.2x), Y = closePos (35%..100%)
   const chartW = 420;
@@ -154,7 +233,7 @@ export const RadarVisualAnalyticsStrip: React.FC<RadarVisualAnalyticsStripProps>
       aria-label="短线情绪温度与先手潜伏可视化看板"
       className="grid grid-cols-1 gap-4 lg:grid-cols-12"
     >
-      {/* Card 1: Sentiment Temperature Gauge SVG */}
+      {/* Card 1: Interactive 5-Zone Sentiment Temperature Gauge SVG */}
       <div className="flex flex-col justify-between rounded-lg border border-slate-200 bg-white p-4 lg:col-span-3 dark:border-slate-800 dark:bg-slate-900">
         <div>
           <div className="flex items-center justify-between">
@@ -169,41 +248,27 @@ export const RadarVisualAnalyticsStrip: React.FC<RadarVisualAnalyticsStripProps>
           <div className="mt-1 flex justify-center">
             <svg
               viewBox="0 0 220 126"
-              className="w-full max-w-[220px]"
+              className="w-full max-w-[220px] select-none"
               role="img"
               aria-label={`市场情绪温度 ${score} 分，处于${sentiment.cyclePhase}`}
             >
-              {/* 5 Phase Arc Segments */}
-              <path
-                d={arcSegment(0, 22)}
-                fill="none"
-                strokeWidth="12"
-                className="stroke-sky-500/80 dark:stroke-sky-500/70"
-              />
-              <path
-                d={arcSegment(23, 40)}
-                fill="none"
-                strokeWidth="12"
-                className="stroke-emerald-500/80 dark:stroke-emerald-500/70"
-              />
-              <path
-                d={arcSegment(41, 60)}
-                fill="none"
-                strokeWidth="12"
-                className="stroke-amber-400/85 dark:stroke-amber-500/75"
-              />
-              <path
-                d={arcSegment(61, 76)}
-                fill="none"
-                strokeWidth="12"
-                className="stroke-orange-500/85 dark:stroke-orange-500/80"
-              />
-              <path
-                d={arcSegment(77, 100)}
-                fill="none"
-                strokeWidth="12"
-                className="stroke-rose-500/90 dark:stroke-rose-500/85"
-              />
+              {/* 5 Interactive Phase Arc Segments */}
+              {SENTIMENT_ZONES.map((z) => {
+                const isSelected = activeZone.id === z.id;
+                return (
+                  <path
+                    key={z.id}
+                    d={arcSegment(z.start, z.end)}
+                    fill="none"
+                    strokeWidth={isSelected ? 15 : 11}
+                    className={`cursor-pointer transition-all ${z.strokeClass}`}
+                    opacity={isSelected ? 1 : 0.6}
+                    onClick={() => setSelectedZoneIdx(z.id)}
+                  >
+                    <title>{`${z.label} (${z.range}分)：${z.tactic}`}</title>
+                  </path>
+                );
+              })}
 
               {/* Needle */}
               <line
@@ -257,6 +322,19 @@ export const RadarVisualAnalyticsStrip: React.FC<RadarVisualAnalyticsStripProps>
               </text>
             </svg>
           </div>
+
+          {/* Clickable Zone Tactical Readout */}
+          <div className="mt-1.5 rounded border border-slate-200/80 bg-slate-50/70 px-2.5 py-1.5 text-[10.5px] leading-snug text-slate-600 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300">
+            <div className="flex items-center justify-between font-semibold text-slate-800 dark:text-slate-200">
+              <span>
+                {activeZone.label} ({activeZone.range})
+              </span>
+              {activeZone.id === currentZoneIdx && (
+                <span className="font-mono text-[9.5px] text-sky-700 dark:text-sky-400">当前区间</span>
+              )}
+            </div>
+            <p className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">{activeZone.tactic}</p>
+          </div>
         </div>
 
         {/* 3 Comparative Breadth Micro-Bars */}
@@ -296,16 +374,35 @@ export const RadarVisualAnalyticsStrip: React.FC<RadarVisualAnalyticsStripProps>
         </div>
       </div>
 
-      {/* Card 2: Mainline Sector Capital Resonance Bar Chart */}
+      {/* Card 2: Sortable Mainline Sector Capital Resonance Bar Chart */}
       <div className="flex flex-col justify-between rounded-lg border border-slate-200 bg-white p-4 lg:col-span-4 dark:border-slate-800 dark:bg-slate-900">
         <div>
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
               主线题材共振强度图谱
             </h3>
-            <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
-              Top {topSectors.length} 行业 · 点击切入龙一
-            </span>
+            <div className="inline-flex rounded border border-slate-200 bg-slate-50 p-0.5 text-[10px] dark:border-slate-700 dark:bg-slate-950">
+              {(
+                [
+                  { id: 'RESONANCE', label: '共振分' },
+                  { id: 'LIMIT_UP', label: '涨停数' },
+                  { id: 'AVG_PCT', label: '均涨%' },
+                ] as const
+              ).map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => setSectorSortBy(s.id)}
+                  className={`rounded px-1.5 py-0.5 font-medium transition-colors ${
+                    sectorSortBy === s.id
+                      ? 'bg-slate-900 text-white dark:bg-sky-600'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
+                  }`}
+                >
+                  {s.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           {topSectors.length === 0 ? (
@@ -315,7 +412,13 @@ export const RadarVisualAnalyticsStrip: React.FC<RadarVisualAnalyticsStripProps>
           ) : (
             <div className="mt-3 space-y-2.5">
               {topSectors.map((sec, idx) => {
-                const widthPct = Math.max(8, Math.min(100, (sec.resonanceScore / maxResonance) * 100));
+                const metricVal =
+                  sectorSortBy === 'LIMIT_UP'
+                    ? sec.limitUpCount
+                    : sectorSortBy === 'AVG_PCT'
+                      ? Math.abs(sec.avgPctChg)
+                      : sec.resonanceScore;
+                const widthPct = Math.max(8, Math.min(100, (metricVal / maxSectorMetric) * 100));
                 const isTop2 = idx < 2;
                 return (
                   <button
@@ -381,7 +484,7 @@ export const RadarVisualAnalyticsStrip: React.FC<RadarVisualAnalyticsStripProps>
         </div>
 
         <div className="mt-3 border-t border-slate-100 pt-2 text-[10px] text-slate-500 dark:border-slate-800 dark:text-slate-400">
-          横条长度 = 涨停密度 × 上涨一致性 × 3日动量 × 成交放大综合得分
+          点击任意行业立即切入该主线龙一；支持按共振分 / 涨停数 / 均涨动态重排
         </div>
       </div>
 
@@ -392,33 +495,43 @@ export const RadarVisualAnalyticsStrip: React.FC<RadarVisualAnalyticsStripProps>
             <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
               先手潜伏与龙头量价象限图
             </h3>
-            <div className="flex items-center gap-3 text-[10px] text-slate-500 dark:text-slate-400">
-              <span className="inline-flex items-center gap-1">
-                <span className="inline-block h-2 w-2 rounded-full bg-sky-500" />
-                先手潜伏
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <span className="inline-block h-2 w-2 rounded-full bg-rose-500" />
-                真龙梯队
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <span className="inline-block h-2 w-2 rounded-full bg-amber-500" />
-                趋势中军
-              </span>
+            <div className="inline-flex rounded border border-slate-200 bg-slate-50 p-0.5 text-[10px] dark:border-slate-700 dark:bg-slate-950">
+              {(
+                [
+                  { id: 'ALL', label: '全部' },
+                  { id: 'PRE_BREAKOUT', label: '先手潜伏' },
+                  { id: 'MARKET_LEADER', label: '真龙梯队' },
+                  { id: 'CAPACITY_CORE', label: '趋势中军' },
+                ] as const
+              ).map((rf) => (
+                <button
+                  key={rf.id}
+                  type="button"
+                  onClick={() => setScatterRoleFilter(rf.id)}
+                  className={`rounded px-1.5 py-0.5 font-medium transition-colors ${
+                    scatterRoleFilter === rf.id
+                      ? 'bg-slate-900 text-white dark:bg-sky-600'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
+                  }`}
+                >
+                  {rf.label}
+                </button>
+              ))}
             </div>
           </div>
 
           {scatterNodes.length === 0 ? (
             <div className="py-14 text-center text-xs text-slate-400">
-              暂无量价象限样本，请先同步全市场行情。
+              当前角色筛选下暂无量价象限样本，可切换回「全部」查看。
             </div>
           ) : (
             <div className="mt-2">
               <svg
                 viewBox={`0 0 ${chartW} ${chartH}`}
-                className="w-full"
+                className="w-full select-none"
                 role="img"
-                aria-label="放量倍数与收盘承接强度象限散点图，点击节点可查看标的详情"
+                aria-label="放量倍数与收盘承接强度象限散点图，悬停预览、点击锁定节点"
+                onMouseLeave={() => setHoveredScatterSymbol(null)}
               >
                 {/* Sweet-spot Pre-Breakout Target Zone */}
                 <rect
@@ -481,6 +594,38 @@ export const RadarVisualAnalyticsStrip: React.FC<RadarVisualAnalyticsStripProps>
                   </g>
                 ))}
 
+                {/* Active Node Crosshair */}
+                {activeScatterStock && (() => {
+                  const vf = activeScatterStock.volExpansionRatio ?? activeScatterStock.volumeRatio ?? 1.2;
+                  const cp = Math.round(activeScatterStock.closePositionInRange * 100);
+                  const ax = xScale(vf);
+                  const ay = yScale(cp);
+                  return (
+                    <>
+                      <line
+                        x1={ax}
+                        y1={padT}
+                        x2={ax}
+                        y2={padT + plotH}
+                        stroke="#0284c7"
+                        strokeWidth="0.9"
+                        strokeDasharray="3 2"
+                        opacity="0.65"
+                      />
+                      <line
+                        x1={padL}
+                        y1={ay}
+                        x2={padL + plotW}
+                        y2={ay}
+                        stroke="#0284c7"
+                        strokeWidth="0.9"
+                        strokeDasharray="3 2"
+                        opacity="0.65"
+                      />
+                    </>
+                  );
+                })()}
+
                 {/* Axes labels */}
                 <text
                   x={padL + plotW / 2}
@@ -513,6 +658,7 @@ export const RadarVisualAnalyticsStrip: React.FC<RadarVisualAnalyticsStripProps>
                     <g
                       key={node.symbol}
                       className="cursor-pointer"
+                      onMouseEnter={() => setHoveredScatterSymbol(node.symbol)}
                       onClick={() => setSelectedScatterSymbol(node.symbol)}
                     >
                       {isSelected && (

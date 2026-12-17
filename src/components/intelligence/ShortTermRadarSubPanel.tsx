@@ -16,11 +16,13 @@ import {
 import type {
   ForecastEvidenceManifest,
   ForecastPipelineStep,
+  LlmProvidersRuntimeMeta,
   MarketNewsSentiment,
   ShortTermAiForecastRecord,
   ShortTermCandidateStock,
   ShortTermRadarSnapshot,
   ShortTermStockRole,
+  ThinkingEffort,
 } from '../../domain/types';
 import {
   EvidenceAuditPanel,
@@ -30,15 +32,28 @@ import {
   SecondOrderEdgeBoard,
 } from './ShortTermVisualBoard';
 import { SafeInlineMarkdown, SafeMarkdownProse } from './SafeMarkdownProse';
+import { AiDeliberationStatusBar } from '../common/AiDeliberationStatusBar';
+import { StockRoleDeliberationBadge } from '../common/AiDeliberationBadge';
+import {
+  LlmModelSelect,
+  LlmReasoningSummaryBox,
+  ThinkingEffortSelect,
+  buildMissingApiKeyNotice,
+  formatProviderBadgeLabel,
+  formatThinkingEffortLabel,
+  resolveEffectiveLlmConfigured,
+} from '../common/LlmModelControls';
 
 export interface ShortTermRadarSubPanelProps {
   symbol: string;
   deepseekConfigured: boolean;
   deepseekModel: string;
   availableModels: string[];
+  llmProviders?: LlmProvidersRuntimeMeta | null;
   onSelectSymbol: (symbol: string) => void;
   onInspectFactorDeepDive: (symbol: string) => void;
   onNavigateToTerminal?: (symbol: string) => void;
+  onOpenLeaderCycle?: () => void;
 }
 
 const SHORT_TERM_PRESETS: Array<{ id: string; label: string; prompt: string }> = [
@@ -117,12 +132,15 @@ function cyclePhaseStyle(phase: string): string {
 export const ShortTermRadarSubPanel: React.FC<ShortTermRadarSubPanelProps> = ({
   symbol,
   deepseekConfigured,
-  deepseekModel,
-  availableModels,
+  deepseekModel: _deepseekModel,
+  availableModels: _availableModels,
+  llmProviders,
   onSelectSymbol,
   onInspectFactorDeepDive,
   onNavigateToTerminal,
+  onOpenLeaderCycle,
 }) => {
+  const llmConfigured = resolveEffectiveLlmConfigured(llmProviders, deepseekConfigured);
   const [snapshot, setSnapshot] = useState<ShortTermRadarSnapshot | null>(null);
   const [forecasts, setForecasts] = useState<ShortTermAiForecastRecord[]>([]);
   const [loading, setLoading] = useState(false);
@@ -131,7 +149,10 @@ export const ShortTermRadarSubPanel: React.FC<ShortTermRadarSubPanelProps> = ({
   const [newsSentimentFilter, setNewsSentimentFilter] = useState<'ALL' | MarketNewsSentiment>('ALL');
 
   const [focusQuestion, setFocusQuestion] = useState<string>(SHORT_TERM_PRESETS[0].prompt);
-  const [selectedModel, setSelectedModel] = useState<string>('default');
+  const [selectedModel, setSelectedModel] = useState<string>('');
+  const [thinkingEffort, setThinkingEffort] = useState<ThinkingEffort>(
+    llmProviders?.defaultThinkingEffort ?? 'high',
+  );
   const [forecasting, setForecasting] = useState(false);
   const [livePipelineSteps, setLivePipelineSteps] = useState<ForecastPipelineStep[]>([]);
   const [liveManifest, setLiveManifest] = useState<ForecastEvidenceManifest | null>(null);
@@ -230,7 +251,7 @@ export const ShortTermRadarSubPanel: React.FC<ShortTermRadarSubPanelProps> = ({
         stepId: 'deepseek',
         title: '二阶预期差与先手路径推演',
         status: 'PENDING',
-        summary: '调用 DeepSeek 推演比竞争者多走一步的次日先手预案与盲区',
+        summary: '调用 AI 模型（DeepSeek / MiniMax）推演比市场共识更早一步的先手预案与盲区',
         metrics: [],
         durationMs: null,
         completedAt: null,
@@ -253,7 +274,8 @@ export const ShortTermRadarSubPanel: React.FC<ShortTermRadarSubPanelProps> = ({
         body: JSON.stringify({
           symbol,
           focusQuestion: q,
-          requestedModel: selectedModel,
+          requestedModel: selectedModel || 'default',
+          thinkingEffort,
         }),
       });
 
@@ -261,7 +283,7 @@ export const ShortTermRadarSubPanel: React.FC<ShortTermRadarSubPanelProps> = ({
       if (!res.ok || !contentType.includes('text/event-stream') || !res.body) {
         const errPayload = await res.json().catch(() => ({}));
         throw new Error(
-          (errPayload as { error?: string }).error || 'DeepSeek 短线情绪与龙头预判执行失败',
+          (errPayload as { error?: string }).error || 'AI 短线情绪与龙头预判执行失败',
         );
       }
 
@@ -312,7 +334,7 @@ export const ShortTermRadarSubPanel: React.FC<ShortTermRadarSubPanelProps> = ({
           streamError =
             typeof parsed.error === 'string'
               ? parsed.error
-              : 'DeepSeek 短线情绪与龙头预判执行失败';
+              : 'AI 短线情绪与龙头预判执行失败';
         }
       };
 
@@ -342,7 +364,7 @@ export const ShortTermRadarSubPanel: React.FC<ShortTermRadarSubPanelProps> = ({
       setLiveManifest(null);
       setLiveStatusDetail(null);
       setNoticeMsg(
-        'DeepSeek 二阶预期差与短线先手推演已生成并落盘（已过滤过期与事后复盘，严格只读不含自动下单）。',
+        'AI 二阶预期差与短线先手推演已生成并落盘（已过滤过期与事后复盘，严格只读不含自动下单）。',
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '短线预判生成失败');
@@ -419,6 +441,18 @@ export const ShortTermRadarSubPanel: React.FC<ShortTermRadarSubPanelProps> = ({
         </div>
       )}
 
+      {snapshot && (
+        <AiDeliberationStatusBar
+          scope="SHORT_TERM_ROLES"
+          job={snapshot.aiDeliberationJob}
+          coverage={snapshot.aiDeliberatedCoverage}
+          deepseekConfigured={deepseekConfigured}
+          llmProviders={llmProviders}
+          syncKey={snapshot.snapshotId}
+          onCompleted={() => void loadRadar(symbol)}
+        />
+      )}
+
       {/* SECTION 1: Full-Market Short-Term Sentiment Cycle & Focus Stock Tactical Standing */}
       <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-col gap-3 border-b border-slate-200 px-5 py-4 lg:flex-row lg:items-center lg:justify-between dark:border-slate-800">
@@ -432,7 +466,9 @@ export const ShortTermRadarSubPanel: React.FC<ShortTermRadarSubPanelProps> = ({
                   {snapshot.tradeDate} ·{' '}
                   {snapshot.dataScope === 'FULL_MARKET_TUSHARE'
                     ? `全市场 ${snapshot.sentiment.universeCount} 只 A 股实测`
-                    : `本地缓存 ${snapshot.sentiment.universeCount} 只样本`}
+                    : snapshot.dataScope === 'FULL_MARKET_EASTMONEY_PUBLIC'
+                      ? `全市场公开实测 ${snapshot.sentiment.universeCount} 只 A 股`
+                      : `本地缓存 ${snapshot.sentiment.universeCount} 只样本`}
                 </span>
               )}
             </div>
@@ -443,6 +479,18 @@ export const ShortTermRadarSubPanel: React.FC<ShortTermRadarSubPanelProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onOpenLeaderCycle && (
+              <button
+                type="button"
+                data-testid="jump-to-leader-cycle-btn"
+                onClick={onOpenLeaderCycle}
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <Flame className="h-3.5 w-3.5 text-rose-500" aria-hidden="true" />
+                <span>龙头周期与新旧切换</span>
+                <ArrowUpRight className="h-3 w-3 opacity-70" aria-hidden="true" />
+              </button>
+            )}
             <button
               type="button"
               disabled={syncing || loading}
@@ -819,7 +867,7 @@ export const ShortTermRadarSubPanel: React.FC<ShortTermRadarSubPanelProps> = ({
                 <div key={`${item.role}-${item.symbol}`} className="px-5 py-3.5">
                   <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
                     <div className="min-w-0">
-                      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                         <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                           {item.name}
                         </span>
@@ -827,10 +875,14 @@ export const ShortTermRadarSubPanel: React.FC<ShortTermRadarSubPanelProps> = ({
                           {item.symbol}
                         </span>
                         <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                          · {item.industry} · {item.roleLabel}
+                          · {item.industry}
                         </span>
+                        <StockRoleDeliberationBadge
+                          verdict={item.aiRoleVerdict}
+                          quantPreScreenRole={item.roleLabel}
+                        />
                         <span className="font-mono text-[11px] font-semibold text-sky-700 tabular-nums dark:text-sky-400">
-                          综合 {item.compositeScore}
+                          初筛分 {item.compositeScore}
                         </span>
                       </div>
 
@@ -966,8 +1018,8 @@ export const ShortTermRadarSubPanel: React.FC<ShortTermRadarSubPanelProps> = ({
                 暂无实时快讯，点击上方「同步全市场行情与快讯」立即拉取东方财富与新浪 7×24 快讯。
               </div>
             ) : (
-              filteredNews.map((item) => (
-                <div key={item.newsId} className="space-y-1 px-5 py-3">
+              filteredNews.map((item, idx) => (
+                <div key={`${item.newsId}-${idx}`} className="space-y-1 px-5 py-3">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10px] text-slate-500 tabular-nums dark:text-slate-400">
                     <span>{item.publishedAt}</span>
                     <span>·</span>
@@ -1024,34 +1076,38 @@ export const ShortTermRadarSubPanel: React.FC<ShortTermRadarSubPanelProps> = ({
           </div>
         </section>
 
-        {/* Right 8 cols: DeepSeek Short-Term Anticipation & Pre-Breakout Strategist */}
+        {/* Right 8 cols: Multi-Provider Short-Term Anticipation & Pre-Breakout Strategist */}
         <section className="rounded-lg border border-slate-200 bg-white xl:col-span-8 dark:border-slate-800 dark:bg-slate-900">
           <div className="flex flex-col gap-3 border-b border-slate-200 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <Radar className="h-4 w-4 text-sky-600 dark:text-sky-400" aria-hidden="true" />
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  DeepSeek 短线情绪·龙头·提前预判推演引擎
+                  AI 短线情绪·龙头·提前预判推演引擎（DeepSeek · MiniMax）
                 </h2>
               </div>
               <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
-                融合全市场 5 日量价、连板梯队、主线资金共振、7×24 实时快讯（XML 非信任隔离）与个股走势，推演次日先手潜伏与防接盘纪律；严格只读，绝不自动下单。
+                融合全市场 5 日量价、连板梯队、主线资金共振、7×24 实时快讯与个股走势，用通俗清晰的因果中文推演次日先手潜伏与防接盘纪律；严格只读，绝不自动下单。
               </p>
             </div>
 
-            <select
-              aria-label="选择短线推演模型"
-              value={selectedModel}
-              onChange={(e) => setSelectedModel(e.target.value)}
-              className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-sky-500 focus:outline-none shrink-0 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-            >
-              <option value="default">默认（{deepseekModel}）</option>
-              {availableModels.map((m) => (
-                <option key={m} value={m}>
-                  {m}
-                </option>
-              ))}
-            </select>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <LlmModelSelect
+                ariaLabel="选择短线推演模型"
+                value={selectedModel}
+                llmProviders={llmProviders}
+                allowAutoOption
+                autoOptionLabel={`自动路由：${llmProviders?.defaultComplexModel ?? 'deepseek-v4-pro'} (推荐)`}
+                disabled={forecasting}
+                onChange={setSelectedModel}
+              />
+              <ThinkingEffortSelect
+                ariaLabel="选择短线推演思考度"
+                value={thinkingEffort}
+                disabled={forecasting}
+                onChange={setThinkingEffort}
+              />
+            </div>
           </div>
 
           {/* Preset Prompts + Input Form */}
@@ -1098,9 +1154,10 @@ export const ShortTermRadarSubPanel: React.FC<ShortTermRadarSubPanelProps> = ({
 
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                  {deepseekConfigured
-                    ? `DeepSeek 已就绪 · 仅限条件化先手观察计划（严禁自动下单）`
-                    : '未配置服务端 DEEPSEEK_API_KEY（提交后将如实报错，绝不虚构预判）'}
+                  {llmConfigured
+                    ? 'AI 推理引擎已就绪 · 仅限条件化先手观察计划（严禁自动下单）'
+                    : buildMissingApiKeyNotice(llmProviders) ||
+                      '未配置服务端 DEEPSEEK_API_KEY 或 MINIMAX_API_KEY（提交后将如实报错，绝不虚构预判）'}
                 </span>
                 <button
                   type="submit"
@@ -1108,7 +1165,7 @@ export const ShortTermRadarSubPanel: React.FC<ShortTermRadarSubPanelProps> = ({
                   className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600 dark:hover:bg-sky-500"
                 >
                   <Send className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{forecasting ? 'DeepSeek 融合情绪与量价推演中...' : '生成 DeepSeek 短线预判'}</span>
+                  <span>{forecasting ? 'AI 融合情绪与量价推演中...' : '生成 AI 短线预判'}</span>
                 </button>
               </div>
             </form>
@@ -1141,7 +1198,7 @@ export const ShortTermRadarSubPanel: React.FC<ShortTermRadarSubPanelProps> = ({
                   尚未生成短线情绪与龙头先手预判
                 </p>
                 <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                  建议先点击顶部「同步全市场行情与快讯」，再点击「生成 DeepSeek 短线预判」实时查看 5 阶段流水线、新鲜度门禁过滤与二阶预期差推演结果。
+                  建议先点击顶部「同步全市场行情与快讯」，再点击「生成 AI 短线预判」实时查看 5 阶段流水线、新鲜度门禁过滤与通俗因果研判结果。
                 </p>
               </div>
             ) : (
@@ -1156,7 +1213,15 @@ export const ShortTermRadarSubPanel: React.FC<ShortTermRadarSubPanelProps> = ({
                         <span>·</span>
                         <span>基准交易日 {fc.tradeDate}</span>
                         <span>·</span>
-                        <span>{fc.modelUsed ?? 'DeepSeek'}</span>
+                        <span>
+                          {formatProviderBadgeLabel(fc.providerUsed, fc.modelUsed)} · {fc.modelUsed ?? 'DeepSeek'}
+                        </span>
+                        {fc.thinkingEffort && (
+                          <>
+                            <span>·</span>
+                            <span>{formatThinkingEffortLabel(fc.thinkingEffort)}</span>
+                          </>
+                        )}
                         {fc.tokenUsage && (
                           <>
                             <span>·</span>
@@ -1325,11 +1390,18 @@ export const ShortTermRadarSubPanel: React.FC<ShortTermRadarSubPanelProps> = ({
                     </div>
                   )}
 
+                  <LlmReasoningSummaryBox
+                    reasoningSummary={fc.reasoningSummary}
+                    providerUsed={fc.providerUsed}
+                    modelUsed={fc.modelUsed}
+                    thinkingEffort={fc.thinkingEffort}
+                  />
+
                   {/* Full Safe GFM Markdown Playbook */}
                   {fc.answerMarkdown.trim() && (
                     <div className="space-y-2 border-t border-slate-100 pt-3 dark:border-slate-800">
                       <div className="text-[11px] font-semibold text-slate-900 dark:text-slate-100">
-                        DeepSeek 完整短线推演与次日盯盘预案
+                        AI 完整短线推演与次日盯盘预案（通俗因果详解）
                       </div>
                       <SafeMarkdownProse content={fc.answerMarkdown} />
                     </div>

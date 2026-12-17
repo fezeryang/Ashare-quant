@@ -26,6 +26,8 @@ export interface MarketDailyRow {
   pctChg: number; // percentage, e.g., 10.02
   volumeLots: number; // 手 (100 shares)
   amountCny: number; // CNY
+  /** True when open/high/low are real intraday OHLC prices (Tushare / Tencent K-line / Tencent live quote). False when synthesized from close-only cross-section feeds. */
+  hasRealIntradayOhlc?: boolean;
 }
 
 export interface MarketDailyBasicRow {
@@ -56,7 +58,7 @@ export interface ShortTermRadarInput {
   snapshotId: string;
   tradeDate: string;
   recentTradeDates: string[]; // chronological oldest -> newest
-  dataScope: 'FULL_MARKET_TUSHARE' | 'LOCAL_CACHE_PARTIAL';
+  dataScope: 'FULL_MARKET_TUSHARE' | 'FULL_MARKET_EASTMONEY_PUBLIC' | 'LOCAL_CACHE_PARTIAL';
   topListAvailable: boolean;
   marketDailyByDate: Record<string, MarketDailyRow[]>;
   dailyBasicMap: Record<string, MarketDailyBasicRow>;
@@ -831,7 +833,10 @@ export function computeShortTermLeaderRadar(input: ShortTermRadarInput): ShortTe
   };
 
   // Build Mainline Sectors Ranking
-  const minSectorStocks = input.dataScope === 'FULL_MARKET_TUSHARE' ? 4 : 1;
+  const minSectorStocks =
+    input.dataScope === 'FULL_MARKET_TUSHARE' || input.dataScope === 'FULL_MARKET_EASTMONEY_PUBLIC'
+      ? 4
+      : 1;
   const rawSectors: SectorMainlineItem[] = [];
   for (const [industry, acc] of sectorAcc.entries()) {
     if (acc.stockCount < minSectorStocks) continue;
@@ -958,7 +963,8 @@ export function computeShortTermLeaderRadar(input: ShortTermRadarInput): ShortTe
     };
   };
 
-  const fullMarket = input.dataScope === 'FULL_MARKET_TUSHARE';
+  const fullMarket =
+    input.dataScope === 'FULL_MARKET_TUSHARE' || input.dataScope === 'FULL_MARKET_EASTMONEY_PUBLIC';
 
   // 1) MARKET_LEADER: Consecutive limit-ups or 5-day multi-board leaders in mainline sectors
   const leaderCandidates: ShortTermCandidateStock[] = [];
@@ -1265,7 +1271,9 @@ export function computeShortTermLeaderRadar(input: ShortTermRadarInput): ShortTe
   const coverageNote =
     input.dataScope === 'FULL_MARKET_TUSHARE'
       ? `基于 Tushare 真实全市场 ${sortedDates.length} 个交易日（截至 ${latestDate}，覆盖 ${universeCount} 只 A 股）与 7×24 公开财经快讯计算${input.topListAvailable ? '，已接入龙虎榜席位净额' : '（龙虎榜接口未授权，维持 UNAVAILABLE 不虚构）'}。`
-      : `当前基于本地 SQLite 已缓存的 ${universeCount} 只标的日线与 7×24 快讯计算（局部样本）；点击「同步全市场行情与快讯」可拉取 5,400+ 全 A 股 5 日真实行情。`;
+      : input.dataScope === 'FULL_MARKET_EASTMONEY_PUBLIC'
+        ? `基于东财真实全市场公开截面与多日涨跌停池（截至 ${latestDate}，覆盖 ${universeCount} 只 A 股）与 7×24 实时快讯计算${input.topListAvailable ? '，已接入实盘龙虎榜席位净额' : ''}。`
+        : `当前基于本地 SQLite 已缓存的 ${universeCount} 只标的日线与 7×24 快讯计算（局部样本）；点击「同步全市场行情与快讯」可拉取 5,200+ 全 A 股真实行情。`;
 
   return {
     snapshotId: input.snapshotId,
@@ -1385,7 +1393,12 @@ export function buildForecastEvidenceManifest(params: {
     id: `mkt-structure-${snapshot.tradeDate}`,
     category: 'MARKET_STRUCTURE',
     title: `全市场 ${snapshot.recentTradeDates.length || 1} 日量价情绪结构（${snapshot.sentiment.universeCount} 只 A 股 · ${snapshot.sentiment.cyclePhase}）`,
-    source: snapshot.dataScope === 'FULL_MARKET_TUSHARE' ? 'Tushare 全市场实测日线' : 'SQLite 本地缓存日线',
+    source:
+      snapshot.dataScope === 'FULL_MARKET_TUSHARE'
+        ? 'Tushare 全市场实测日线'
+        : snapshot.dataScope === 'FULL_MARKET_EASTMONEY_PUBLIC'
+          ? '东财全A公开截面+涨跌停池实测'
+          : 'SQLite 本地缓存日线',
     timestamp: snapshot.tradeDate,
     ageLabel: `基准日 ${snapshot.tradeDate}`,
     freshnessStatus: 'FRESH_INCREMENTAL',

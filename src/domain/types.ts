@@ -17,6 +17,67 @@ export type DataOriginTag =
   | 'SIMULATED'
   | 'UNAVAILABLE';
 
+export type LlmProvider = 'DEEPSEEK' | 'MINIMAX';
+
+export type ThinkingEffort = 'low' | 'medium' | 'high' | 'max';
+
+export interface LlmModelOption {
+  id: string;
+  provider: LlmProvider;
+  label: string;
+  supportsThinkingEffort: boolean;
+  recommendedForComplex?: boolean;
+}
+
+export interface LlmProvidersRuntimeMeta {
+  deepseek: {
+    configured: boolean;
+    model: string;
+    availableModels: string[];
+  };
+  minimax: {
+    configured: boolean;
+    model: string;
+    baseUrlProtocol: 'openai' | 'anthropic';
+    availableModels: string[];
+  };
+  anyConfigured: boolean;
+  defaultComplexModel: string;
+  defaultThinkingEffort: ThinkingEffort;
+  availableModels: string[];
+  modelOptions: LlmModelOption[];
+}
+
+export interface LlmProbeAttempt {
+  baseUrl: string;
+  protocol: 'openai' | 'anthropic';
+  ok: boolean;
+  latencyMs: number;
+  error?: string;
+}
+
+export interface LlmProbeResult {
+  ok: boolean;
+  provider: LlmProvider;
+  modelTested: string;
+  thinkingEffort: ThinkingEffort;
+  verifiedBaseUrl: string | null;
+  verifiedProtocol: 'openai' | 'anthropic' | null;
+  latencyMs: number;
+  pulledModels: string[];
+  modelsCatalogNote: string;
+  replyPreview: string | null;
+  reasoningSummary: string | null;
+  tokenUsage: {
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+  } | null;
+  attempts: LlmProbeAttempt[];
+  error: string | null;
+  checkedAt: string;
+}
+
 export type AShareExchange = 'SH' | 'SZ' | 'BJ';
 
 export type AShareBoard = 'SH_MAIN' | 'SZ_MAIN' | 'CHINEXT' | 'STAR' | 'BSE';
@@ -586,8 +647,11 @@ export interface ResearchRun {
   symbol: string;
   announcementId: string | null;
   status: ResearchRunStatus;
+  providerUsed?: LlmProvider | null;
   modelUsed: string | null;
   requestedModel?: string | null;
+  thinkingEffort?: ThinkingEffort | null;
+  reasoningSummary?: string | null;
   maxToolTurns?: number;
   tokenUsage?: ResearchTokenUsage | null;
   currentStepIndex: number;
@@ -1274,7 +1338,10 @@ export interface IntelligenceQaMessage {
   verdict: IntelligenceQaVerdict | null;
   epistemicBreakdown: EpistemicReportBreakdown | null;
   citations: EventCitation[];
+  providerUsed?: LlmProvider | null;
   modelUsed: string | null;
+  thinkingEffort?: ThinkingEffort | null;
+  reasoningSummary?: string | null;
   tokenUsage: ResearchTokenUsage | null;
   linkedThesisId: string | null;
   blockedInjectionSignals: string[];
@@ -1311,7 +1378,7 @@ export interface MarketNewsFlashItem {
 
 export interface MarketSentimentCycleSnapshot {
   tradeDate: string;
-  dataScope: 'FULL_MARKET_TUSHARE' | 'LOCAL_CACHE_PARTIAL';
+  dataScope: 'FULL_MARKET_TUSHARE' | 'FULL_MARKET_EASTMONEY_PUBLIC' | 'LOCAL_CACHE_PARTIAL';
   universeCount: number;
   advancingCount: number;
   decliningCount: number;
@@ -1395,6 +1462,7 @@ export interface ShortTermCandidateStock {
   invalidationPriceCny: number;
   riskWarning: string | null;
   topListNetCny: number | null;
+  aiRoleVerdict?: AiDeliberatedStockRoleVerdict | null;
 }
 
 export interface FocusStockTacticalDiagnosis {
@@ -1421,7 +1489,7 @@ export interface ShortTermRadarSnapshot {
   snapshotId: string;
   tradeDate: string;
   recentTradeDates: string[];
-  dataScope: 'FULL_MARKET_TUSHARE' | 'LOCAL_CACHE_PARTIAL';
+  dataScope: 'FULL_MARKET_TUSHARE' | 'FULL_MARKET_EASTMONEY_PUBLIC' | 'LOCAL_CACHE_PARTIAL';
   topListAvailable: boolean;
   sentiment: MarketSentimentCycleSnapshot;
   mainlineSectors: SectorMainlineItem[];
@@ -1431,6 +1499,8 @@ export interface ShortTermRadarSnapshot {
   newsFlashes: MarketNewsFlashItem[];
   hotThemes: Array<{ theme: string; newsCount: number; positiveCount: number; negativeCount: number }>;
   focusStockDiagnosis: FocusStockTacticalDiagnosis | null;
+  aiDeliberationJob?: AiDeliberationJobRecord | null;
+  aiDeliberatedCoverage?: AiDeliberationCoverageStats | null;
   coverageNote: string;
   syncedAt: string;
 }
@@ -1529,7 +1599,10 @@ export interface ShortTermAiForecastRecord {
   pipelineSteps?: ForecastPipelineStep[];
   evidenceManifest?: ForecastEvidenceManifest | null;
   secondOrderChains?: SecondOrderTransmissionChain[];
+  providerUsed?: LlmProvider | null;
   modelUsed: string | null;
+  thinkingEffort?: ThinkingEffort | null;
+  reasoningSummary?: string | null;
   tokenUsage: ResearchTokenUsage | null;
   linkedThesisId: string | null;
   createdAt: string;
@@ -1644,6 +1717,7 @@ export interface SectorConstituentMove {
   turnoverRatePct: number | null;
   volExpansionRatio: number | null;
   closePositionInRange: number;
+  hasRealIntradayOhlc?: boolean;
   consecutiveLimitUps: number;
   consecutiveLimitDowns: number;
   isLimitUp: boolean;
@@ -1660,6 +1734,7 @@ export interface SectorConstituentMove {
     | '巨量压顶规避'
     | '普通成分';
   drawdownFrom5dHighPct?: number | null;
+  aiRoleVerdict?: AiDeliberatedStockRoleVerdict | null;
 }
 
 export type SectorTierLevel = '主流' | '支流' | '次主流' | '非主流' | '退潮观察';
@@ -1791,6 +1866,7 @@ export interface SectorStructureItem {
   tierLevel?: SectorTierLevel;
   tierRationale?: string;
   arbitrageChain?: SectorArbitrageChain | null;
+  aiDeliberation?: AiDeliberatedSectorVerdict | null;
   topGainers: SectorConstituentMove[];
   topLosers: SectorConstituentMove[];
 }
@@ -1807,7 +1883,7 @@ export interface MarketSectorStructureSnapshot {
   snapshotId: string;
   tradeDate: string;
   recentTradeDates: string[];
-  dataScope: 'FULL_MARKET_TUSHARE' | 'LOCAL_CACHE_PARTIAL';
+  dataScope: 'FULL_MARKET_TUSHARE' | 'FULL_MARKET_EASTMONEY_PUBLIC' | 'LOCAL_CACHE_PARTIAL';
   indices: BroadIndexSnapshot[];
   styleDivergence: MarketStyleDivergence;
   marketBreadth: {
@@ -1818,6 +1894,8 @@ export interface MarketSectorStructureSnapshot {
     advanceRatioPct: number | null;
     limitUpCount: number;
     limitDownCount: number;
+    stLimitUpCount?: number;
+    stLimitDownCount?: number;
     brokenLimitUpCount: number;
     bigRiseCount: number;
     bigDropCount: number;
@@ -1840,8 +1918,242 @@ export interface MarketSectorStructureSnapshot {
   dualFeedback?: DualFeedbackMetrics;
   adaptiveStrategy?: AdaptiveMarketStrategy;
   oversoldBounceCandidates?: OversoldBounceCandidate[];
+  aiDeliberationJob?: AiDeliberationJobRecord | null;
+  aiDeliberatedCoverage?: AiDeliberationCoverageStats | null;
   coverageNote: string;
   syncedAt: string;
+}
+
+// ============================================================================
+// Background AI Deep Deliberation Engine (deepseek-v4-pro Multi-Source Verdicts)
+// ============================================================================
+
+export type AiVerdictProvenance = 'AI_DELIBERATED' | 'QUANT_PRE_SCREEN';
+
+export type AiDeliberationScope = 'MARKET_SECTOR_TAXONOMY' | 'SHORT_TERM_ROLES';
+
+export type AiDeliberationJobStatus =
+  | 'QUEUED'
+  | 'COLLECTING_EVIDENCE'
+  | 'DEEP_THINKING'
+  | 'CROSS_CHECKING'
+  | 'COMPLETED'
+  | 'FAILED';
+
+export type AiTacticalStockRole =
+  | '真龙核心'
+  | '趋势中军'
+  | '先手潜伏'
+  | '低位套利'
+  | '跟风杂毛·观察'
+  | '高位陷阱·剔除';
+
+export interface AiDeliberationStageProgress {
+  stageId: 'collect' | 'think' | 'crosscheck' | 'persist';
+  label: string;
+  status: 'PENDING' | 'RUNNING' | 'DONE' | 'FAILED';
+  detail: string;
+  durationMs: number | null;
+}
+
+export interface AiDeliberatedSectorVerdict {
+  industry: string;
+  provenance: 'AI_DELIBERATED';
+  aiRegimeState: SectorRegimeState;
+  aiRegimeCategory: SectorRegimeCategory;
+  aiTierLevel: SectorTierLevel;
+  quantPreScreenRegime: SectorRegimeState;
+  quantPreScreenTier: SectorTierLevel;
+  overrodeQuantPreScreen: boolean;
+  overrideReason: string | null;
+  confidence: number; // 0..100
+  deliberationSummary: string;
+  evidencePoints: string[];
+  falsificationCondition: string;
+  keyRiskFlag: string | null;
+  modelUsed: string;
+  deliberatedAt: string;
+  jobId: string;
+}
+
+export interface AiDeliberatedStockRoleVerdict {
+  symbol: string;
+  name: string;
+  industry: string;
+  provenance: 'AI_DELIBERATED';
+  aiTacticalRole: AiTacticalStockRole;
+  quantPreScreenRole: string;
+  overrodeQuantPreScreen: boolean;
+  overrideReason: string | null;
+  confidence: number; // 0..100
+  deliberationSummary: string;
+  keyCatalystOrChip: string;
+  invalidationSignal: string;
+  trapWarning: string | null;
+  modelUsed: string;
+  deliberatedAt: string;
+  jobId: string;
+}
+
+export interface AiDeliberationCoverageStats {
+  deliberatedSectors: number;
+  totalSectors: number;
+  deliberatedStocks: number;
+  totalCandidateStocks: number;
+  overrideCount: number;
+  modelUsed: string | null;
+  updatedAt: string | null;
+}
+
+export type LlmCircuitState = 'CLOSED' | 'OPEN' | 'HALF_OPEN';
+
+export interface LlmResilienceTelemetry {
+  provider: LlmProvider;
+  model?: string;
+  circuitState: LlmCircuitState;
+  queuePosition?: number;
+  queueWaiting?: number;
+  activeCount?: number;
+  queueWaitMs?: number;
+  attempt?: number;
+  maxAttempts?: number;
+  retryReason?: string | null;
+  nextRetryDelayMs?: number | null;
+  cooldownRemainingMs?: number | null;
+  phase?:
+    | 'QUEUED'
+    | 'DISPATCHING'
+    | 'STREAMING_THINK'
+    | 'STREAMING_CONTENT'
+    | 'RETRY_WAIT'
+    | 'CIRCUIT_OPEN'
+    | 'COMPLETED'
+    | 'FAILED';
+  message?: string;
+}
+
+export interface LlmResilienceOverview {
+  queue: {
+    activeGlobal: number;
+    maxConcurrentGlobal: number;
+    maxConcurrentPerKey: number;
+    waitingTotal: number;
+    byKey: Record<string, { active: number; waiting: number }>;
+  };
+  breakers: Array<{
+    key: string;
+    state: LlmCircuitState;
+    consecutiveFailures: number;
+    recentFailuresInWindow: number;
+    lastFailureAt: string | null;
+    lastFailureReason: string | null;
+    openUntil: string | null;
+    remainingCooldownMs: number;
+    totalSuccesses: number;
+    totalFailures: number;
+    totalTrips: number;
+  }>;
+}
+
+export interface LlmStreamingProgressPayload {
+  type: 'step' | 'heartbeat' | 'delta' | 'resilience';
+  elapsedMs: number;
+  detail: string;
+  steps?: ForecastPipelineStep[];
+  thinkingDelta?: string;
+  thinkingText?: string;
+  thinkingChars?: number;
+  contentChars?: number;
+  phase?: 'thinking' | 'content';
+  resilience?: LlmResilienceTelemetry;
+}
+
+export interface AiDeliberationJobRecord {
+  jobId: string;
+  scope: AiDeliberationScope;
+  tradeDate: string;
+  status: AiDeliberationJobStatus;
+  currentStageLabel: string;
+  progressPct: number; // 0..100
+  stages: AiDeliberationStageProgress[];
+  providerUsed?: LlmProvider | null;
+  modelUsed: string;
+  thinkingEffort?: ThinkingEffort | null;
+  reasoningSummary?: string | null;
+  liveReasoningText?: string | null;
+  liveContentChars?: number;
+  queuePosition?: number | null;
+  retryCount?: number;
+  circuitState?: LlmCircuitState | null;
+  resilienceNote?: string | null;
+  triggerSource: 'MANUAL' | 'AUTO_AFTER_SYNC';
+  inputSummary: string;
+  sectorVerdictsCount: number;
+  stockVerdictsCount: number;
+  overrideCount: number;
+  errorMessage: string | null;
+  tokenUsage: ResearchTokenUsage | null;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+}
+
+export interface MarketSectorAiDimensionScore {
+  dimension: string; // e.g., '资金承接度' | '趋势持续性' | '宽度健康度' | '筹码安全度' | '赔率空间'
+  score: number; // 0..100
+  verdict: string; // concise 1-line analytical conclusion
+  evidenceMetric: string; // verifiable number cited from real snapshot
+}
+
+export interface MarketSectorAiStockVerdict {
+  symbol: string;
+  name: string;
+  aiRole: '真龙核心' | '低位套利' | '通道慎追' | '派发排雷' | '超跌观察';
+  conviction: number; // 0..100 (AI absorption / win-rate assessment)
+  riskLevel: number; // 0..100 (crowding / drawdown / trap risk)
+  actionBias: '重点跟踪' | '低吸观察' | '严格规避' | '持股防守';
+  keyLevelNote: string;
+  oneLineThesis: string;
+}
+
+export interface MarketSectorAiCapitalFlow {
+  fromLabel: string;
+  toLabel: string;
+  targetSector?: string | null;
+  strength: number; // 1..5
+  flowNature: '主升增量切入' | '高低切换套利' | '防御避险切换' | '撤退流出';
+  evidence: string;
+}
+
+export interface MarketSectorAiActionScenario {
+  scenarioType: 'CONTINUATION' | 'DIVERGENCE_ROTATION' | 'INVALIDATION_RISK';
+  title: string;
+  probabilityPct: number; // normalized 0..100 summing to 100
+  triggerCondition: string;
+  actionPlan: string;
+  invalidationLine: string;
+  suggestedExposurePct: number; // 0..100
+  watchSymbols: string[];
+}
+
+export interface MarketSectorAiRiskItem {
+  title: string;
+  category: '指数虚强' | '高位退潮' | '筹码拥挤' | '补跌传导' | '流动性衰竭';
+  severity: 'HIGH' | 'MEDIUM' | 'LOW';
+  probabilityPct: number; // 0..100
+  impactScore: number; // 0..100
+  triggerSignal: string;
+  mitigationAction: string;
+  affectedSectors: string[];
+}
+
+export interface MarketSectorAiVisualBoard {
+  marketRegimeLabel: string;
+  marketExposureCapPct: number;
+  macroDimensions: MarketSectorAiDimensionScore[];
+  capitalRotationFlows: MarketSectorAiCapitalFlow[];
+  actionScenarios: MarketSectorAiActionScenario[];
+  riskMatrix: MarketSectorAiRiskItem[];
 }
 
 export interface MarketSectorAiSectionCard {
@@ -1853,6 +2165,9 @@ export interface MarketSectorAiSectionCard {
   laggardWarningNote: string;
   actionableWatchTrigger: string;
   keySymbols: string[];
+  dimensionScores?: MarketSectorAiDimensionScore[];
+  stockVerdicts?: MarketSectorAiStockVerdict[];
+  scenarioTriggers?: MarketSectorAiActionScenario[];
 }
 
 export interface MarketSectorAiAnalysisRecord {
@@ -1869,10 +2184,14 @@ export interface MarketSectorAiAnalysisRecord {
   positionAndRotationDiscipline: string;
   sectorTacticalCards: MarketSectorAiSectionCard[];
   contrarianWarnings: string[];
+  visualBoard?: MarketSectorAiVisualBoard | null;
   answerMarkdown: string;
   epistemicBreakdown: EpistemicReportBreakdown | null;
   pipelineSteps: ForecastPipelineStep[];
+  providerUsed?: LlmProvider | null;
   modelUsed: string | null;
+  thinkingEffort?: ThinkingEffort | null;
+  reasoningSummary?: string | null;
   tokenUsage: ResearchTokenUsage | null;
   createdAt: string;
 }
@@ -2086,11 +2405,550 @@ export interface StockDeepSeekForecastRecord {
   answerMarkdown: string;
   epistemicBreakdown: EpistemicReportBreakdown | null;
   pipelineSteps: ForecastPipelineStep[];
+  providerUsed?: LlmProvider | null;
   modelUsed: string | null;
+  thinkingEffort?: ThinkingEffort | null;
+  reasoningSummary?: string | null;
   tokenUsage: ResearchTokenUsage | null;
   promotedThesisId?: string | null;
+  // Institutional Buy-Side IC upgrade fields (backward-compatible)
+  icDecisionRating?:
+    | '高胜率高赔率·重点跟踪'
+    | '赔率充足待右侧确认'
+    | '预期差收窄·震荡观望'
+    | '资金估值背离·谨慎回避'
+    | '逻辑证伪·严格规避';
+  variantPerception?: string;
+  capitalTruth?: string;
+  catalystTimeline?: Array<{
+    windowLabel: string;
+    event: string;
+    verifyRule: string;
+    falsifyRule: string;
+  }>;
+  expectedValuePct?: number | null;
+  preMortemRisk?: string;
+  intelChannelsUsed?: number;
   createdAt: string;
 }
+
+// ============================================================================
+// Multi-Channel Real A-Share Intelligence Dossier & Buy-Side Cross-Verification
+// ============================================================================
+
+export interface StockCapitalFlowDay {
+  date: string;
+  mainNetCny: number; // 主力净流入 (超大单 + 大单)
+  smallNetCny: number; // 小单净流入
+  mediumNetCny: number; // 中单净流入
+  largeNetCny: number; // 大单净流入
+  superLargeNetCny: number; // 超大单净流入
+  mainNetPct: number; // 主力净占比 (%)
+  smallNetPct: number; // 小单净占比 (%)
+  superLargeNetPct: number; // 超大单净占比 (%)
+  close: number | null;
+  pctChg: number | null;
+}
+
+export interface StockMarginFinancingDay {
+  date: string;
+  marginBalanceCny: number; // 融资余额
+  marginBuyCny: number; // 融资买入额
+  marginRepayCny: number; // 融资偿还额
+  marginNetBuyCny: number; // 融资净买入额
+  shortVolumeShares: number | null; // 融券余量(股)
+  totalMarginShortBalanceCny: number; // 融资融券余额
+}
+
+export interface StockBrokerReportItem {
+  infoCode: string;
+  title: string;
+  orgSName: string;
+  publishDate: string;
+  ratingName: string;
+  ratingChange: string;
+  predictThisYearEps: number | null;
+  predictNextYearEps: number | null;
+  predictNextTwoYearEps: number | null;
+  predictThisYearPe: number | null;
+}
+
+export interface StockSellSideConsensus {
+  reportCount: number;
+  buyOrOutperformCount: number;
+  neutralOrSellCount: number;
+  avgThisYearEps: number | null;
+  avgNextYearEps: number | null;
+  avgNextTwoYearEps: number | null;
+  impliedEpsCagr2yPct: number | null;
+  latestReportDate: string | null;
+  brokerNames: string[];
+}
+
+export interface StockBlockTradeItem {
+  tradeDate: string;
+  dealPrice: number;
+  premiumRatioPct: number; // 折溢价率 (%)
+  dealAmtCny: number;
+  buyerName: string;
+  sellerName: string;
+  isInstBuyer: boolean;
+  isInstSeller: boolean;
+}
+
+export interface StockNewsCatalystItem {
+  id: string;
+  publishedAt: string;
+  title: string;
+  summary: string;
+  mediaName: string;
+  url: string | null;
+  sentimentHint: 'POSITIVE' | 'NEGATIVE' | 'NEUTRAL';
+}
+
+export interface StockOrgSurveyItem {
+  receiveDate: string;
+  noticeDate: string;
+  receiveObject: string;
+  orgCount: number;
+}
+
+export interface IndustryBrokerReportItem {
+  infoCode: string;
+  title: string;
+  orgSName: string;
+  industryName: string;
+  publishDate: string;
+  ratingName: string;
+}
+
+export interface IntelChannelCoverageItem {
+  channelId:
+    | 'CAPITAL_FLOW'
+    | 'MARGIN_FINANCING'
+    | 'SELL_SIDE_REPORTS'
+    | 'BLOCK_TRADES'
+    | 'STOCK_NEWS'
+    | 'ORG_SURVEYS'
+    | 'INDUSTRY_REPORTS'
+    | 'CNINFO_EVENTS';
+  label: string;
+  sourceName: string;
+  status: 'LIVE' | 'EMPTY' | 'UNAVAILABLE';
+  count: number;
+  latestTimestamp: string | null;
+  note: string;
+}
+
+export interface BuySideCrossSignalItem {
+  id: string;
+  pairLabel: string;
+  category:
+    | 'CAPITAL_VS_PRICE'
+    | 'VALUATION_VS_CONSENSUS'
+    | 'SMART_MONEY_VS_RETAIL'
+    | 'MARKET_VS_STOCK'
+    | 'EVENT_CATALYST';
+  signalState: 'RESONANCE_BULL' | 'DIVERGENCE_WARN' | 'NEUTRAL' | 'UNAVAILABLE';
+  headline: string;
+  evidence: string;
+  implication: string;
+}
+
+export interface StockIntelDossier {
+  symbol: string;
+  secName: string;
+  industry: string;
+  asOfDate: string;
+  channels: IntelChannelCoverageItem[];
+  liveChannelCount: number;
+  capitalFlowDays: StockCapitalFlowDay[];
+  fiveDayMainNetCny: number | null;
+  fiveDaySuperLargeNetCny: number | null;
+  fiveDaySmallNetCny: number | null;
+  marginDays: StockMarginFinancingDay[];
+  fiveDayMarginNetBuyCny: number | null;
+  brokerReports: StockBrokerReportItem[];
+  sellSideConsensus: StockSellSideConsensus | null;
+  blockTrades: StockBlockTradeItem[];
+  stockNews: StockNewsCatalystItem[];
+  orgSurveys: StockOrgSurveyItem[];
+  industryReports: IndustryBrokerReportItem[];
+  crossSignalMatrix: BuySideCrossSignalItem[];
+  buySideSummaryVerdict: string;
+  collectedAt: string;
+}
+
+// ---------------------------------------------------------------------------
+// Leader Cycle State, Previous-Cycle Evolution & Emerging New-Leader Detection
+// ---------------------------------------------------------------------------
+
+export type LeaderCycleStage =
+  | '旧周期主升加速'
+  | '旧周期高位分歧'
+  | '旧周期退潮切换期'
+  | '混沌冰点试错期'
+  | '新周期破局启动期'
+  | 'UNAVAILABLE';
+
+export type LeaderThemeLifecycleBucket =
+  | 'PREV_CYCLE'
+  | 'EMERGING_NEW'
+  | 'TRANSITION_ROTATION';
+
+export type LeaderThemeEvolutionState =
+  | '高位延续'
+  | '分歧换手'
+  | '退潮出清'
+  | '反核修复'
+  | '新周期发酵'
+  | '首板破局试探';
+
+export type LeaderStockCohort =
+  | 'OLD_CYCLE_LEADER'
+  | 'OLD_CYCLE_CORE'
+  | 'NEW_LEADER_CANDIDATE'
+  | 'NEW_CAPACITY_CORE';
+
+export type LeaderStockEvolutionState =
+  | '连板加速'
+  | '高位放量分歧'
+  | '断板横盘承接'
+  | '反核二波试探'
+  | '退潮破位A杀'
+  | '核按钮跌停'
+  | '换手卡位龙头'
+  | '逆势破局首板'
+  | '20cm弹性先锋'
+  | '放量容量中军'
+  | '趋势主升中军'
+  | '缩量一字待检验';
+
+export type LeaderThemePersistenceLabel =
+  | '持续多日主线'
+  | '老主线退潮'
+  | '老题材二波反抽'
+  | '新题材连日发酵'
+  | '单日脉冲待验证';
+
+export interface LeaderCycleDimensionScore {
+  key:
+    | 'capitalVolume'
+    | 'tradingVolume'
+    | 'turnoverRate'
+    | 'willingness'
+    | 'onOffExchangeFlow'
+    | 'chipStructure';
+  label: string;
+  score: number | null; // 0..100, null when underlying data unavailable
+  rawMetricDisplay: string;
+  verdictLabel: string;
+  detailNote: string;
+}
+
+export interface LeaderStockDailyStep {
+  tradeDate: string;
+  close: number | null;
+  pctChg: number | null;
+  turnoverCny: number | null;
+  turnoverRatePct: number | null;
+  volExpansionRatio: number | null;
+  boards: number;
+  wasLimitUp: boolean;
+  wasBroken: boolean;
+  wasLimitDown: boolean;
+  stepTag: string;
+}
+
+export interface LeaderCycleStockNode {
+  symbol: string;
+  name: string;
+  theme: string;
+  board: AShareBoard;
+  cohort: LeaderStockCohort;
+  cohortLabel: string;
+  evolutionState: LeaderStockEvolutionState;
+  evolutionSummary: string;
+  close: number;
+  pctChg: number;
+  threeDayPctChg: number | null;
+  fiveDayPctChg: number | null;
+  tenDayPctChg?: number | null;
+  twentyDayPctChg?: number | null;
+  todayBoards: number;
+  peakRecentBoards: number;
+  limitUpCount15d?: number;
+  brokenCount15d?: number;
+  limitDownCount15d?: number;
+  historyPatternLabel?: string;
+  limitUpStatText: string | null; // e.g., "8天6板"
+  isLimitUpToday: boolean;
+  isBrokenToday: boolean;
+  isLimitDownToday: boolean;
+  isOneWordToday: boolean;
+  brokenCountToday: number;
+  firstSealTime: string | null; // e.g., "09:32"
+  sealAmountCny: number | null;
+  sealToTurnoverRatioPct: number | null;
+  turnoverCny: number;
+  circMvCny: number | null;
+  turnoverRatePct: number | null;
+  volExpansionRatio: number | null;
+  closePositionInRange: number | null; // 0..1
+  mainNetCny: number | null;
+  superLargeNetCny: number | null;
+  smallNetCny: number | null;
+  mainNetRatioPct: number | null;
+  fiveDayMainNetCny: number | null;
+  fiveDayMarginNetBuyCny: number | null;
+  vwap20DeviationPct: number | null;
+  pricePos20dPct: number | null; // 0..100
+  drawdownFrom5dHighPct: number | null;
+  dimensions: LeaderCycleDimensionScore[];
+  compositeScore: number; // 0..100 deterministic multi-factor pre-screen
+  dailyTrajectory: LeaderStockDailyStep[];
+  riskFlags: string[];
+  primeCost20d?: number | null;
+  orgParticipatePct?: number | null;
+  dragonTiger?: DragonTigerStockSummary | null;
+  dataOrigin: DataOriginTag;
+}
+
+export interface DragonTigerStockSummary {
+  symbol: string;
+  name: string;
+  tradeDate: string;
+  explanation: string;
+  totalBuyCny: number;
+  totalSellCny: number;
+  netAmountCny: number;
+  institutionNetCny: number | null;
+  northboundNetCny: number | null;
+  topHotMoneySeats: string[];
+  seatTags: string[];
+}
+
+export interface LeaderThemeHistoryPoint {
+  tradeDate: string;
+  ztCount: number;
+  maxBoards: number;
+  dtCount: number;
+}
+
+export interface LeaderCycleThemeSummary {
+  theme: string;
+  lifecycleBucket: LeaderThemeLifecycleBucket;
+  evolutionState: LeaderThemeEvolutionState;
+  persistenceLabel?: LeaderThemePersistenceLabel;
+  activeDaysLast5d?: number;
+  activeDaysLast10d?: number;
+  dailySparkline?: LeaderThemeHistoryPoint[];
+  prevCycleLimitUpTotal: number; // historical cumulative limit-ups
+  prevPeakBoards: number;
+  todayLimitUpCount: number;
+  todayMaxBoards: number;
+  todayBrokenCount: number;
+  todayLimitDownCount: number;
+  boardSectorPctChg: number | null;
+  boardMainNetCny: number | null;
+  boardTurnoverCny: number | null;
+  boardTurnoverRatePct: number | null;
+  heatDelta: number; // todayLimitUpCount - avg(prevDays)
+  themeScore: number;
+  narrativeSummary: string;
+  coreStocks: Array<{
+    symbol: string;
+    name: string;
+    cohort: LeaderStockCohort;
+    evolutionState: LeaderStockEvolutionState;
+    todayBoards: number;
+    peakRecentBoards: number;
+    pctChg: number;
+    turnoverRatePct: number | null;
+    mainNetCny: number | null;
+  }>;
+}
+
+export interface LeaderCycleDayMetrics {
+  tradeDate: string;
+  limitUpCount: number;
+  maxConsecutiveBoards: number;
+  twoPlusBoardCount?: number;
+  promotionRatePct?: number | null; // today (>=2板) / yesterday limitUpCount * 100
+  highestBoardSamples: string[];
+  brokenCount: number | null;
+  limitDownCount: number | null;
+  sealRatePct: number | null;
+  mainNetCny: number | null; // 两市主力净流入 (场内大资金)
+  superLargeNetCny: number | null;
+  smallNetCny: number | null; // 两市小单净流入 (场内散户)
+  marginBalanceCny: number | null; // 两市融资余额 (场外杠杆存量)
+  marginNetBuyCny: number | null; // 两市融资净买入 (场外杠杆增量)
+  topThemes: Array<{ theme: string; count: number; maxBoards: number }>;
+}
+
+export interface LeaderCycleHistoricalContext {
+  lookbackTradingDays: number;
+  dateRangeLabel: string; // e.g., "2026-11-25 ~ 2026-12-15"
+  sentimentPeakDay: {
+    tradeDate: string;
+    limitUpCount: number;
+    limitDownCount: number | null;
+    sealRatePct: number | null;
+  } | null;
+  heightPeakDay: {
+    tradeDate: string;
+    maxBoards: number;
+    leaderSample: string | null;
+  } | null;
+  troughDay: {
+    tradeDate: string;
+    limitUpCount: number;
+    limitDownCount: number | null;
+  } | null;
+  daysSinceSentimentPeak: number;
+  daysSinceHeightPeak: number;
+  consecutiveHeightDeclineDays: number;
+  consecutiveLimitDownExpandDays: number;
+  limitUp3dAvg: number | null;
+  limitUpPrev5dAvg: number | null;
+  limitDown3dAvg: number | null;
+  limitDownPrev5dAvg: number | null;
+  sealRate3dAvg: number | null;
+  sealRatePrev5dAvg: number | null;
+  promotionRateToday: number | null;
+  promotionRate3dAvg: number | null;
+  promotionRatePrev5dAvg: number | null;
+  nonLimitUpTrendLeadersCount: number;
+  wavePhaseLabel:
+    | '主升扩张波段'
+    | '高位缩容分歧拐点'
+    | '多日退潮加速段'
+    | '连续出清逼近冰点'
+    | '冰点后多日修复试探'
+    | '样本不足';
+  waveNarrative: string;
+}
+
+export interface MarketOnOffCapitalSnapshot {
+  asOfDate: string;
+  mainFlowDaysCount?: number; // Exact number of real days available in market capital flow series
+  latestMainNetCny: number | null;
+  latestSuperLargeNetCny: number | null;
+  latestSmallNetCny: number | null;
+  fiveDayMainNetCny: number | null; // Strictly null unless >= 5 real trading days are available
+  fiveDaySmallNetCny: number | null; // Strictly null unless >= 5 real trading days are available
+  marginDate: string | null;
+  marginBalanceCny: number | null;
+  marginToFloatRatioPct: number | null;
+  latestMarginNetBuyCny: number | null;
+  fiveDayMarginNetBuyCny: number | null;
+  tenDayMarginNetBuyCny: number | null;
+  onExchangePosture: string;
+  offExchangePosture: string;
+  capitalScissorsVerdict: string;
+}
+
+export interface LeaderCycleAiStockVerdict {
+  symbol: string;
+  name: string;
+  roleClassification: string; // e.g. "老周期补跌风险" / "新周期换手真龙" / "容量中军承接" / "伪龙陷阱"
+  convictionScore: number; // 0..100
+  multiFactorReasoning: string;
+  capitalAndChipVerdict: string;
+  nextSessionTrigger: string;
+  falsificationRedLine: string;
+}
+
+export interface LeaderCycleDataAuditSummary {
+  fullMarketStockCount: number;
+  broadIndexLiveCount: number;
+  oldLeadersTracked: number;
+  oldLeadersWithMainFlow: number;
+  newCandidatesTracked: number;
+  newCandidatesWithMainFlow: number;
+  mainFlowDaysCount: number;
+  dragonTigerStockCount: number;
+  dragonTigerMatchedLeaders: number;
+  liveNewsCount: number;
+  historicalDaysTracked?: number;
+  historicalZbDtDaysTracked?: number;
+  ohlcCrossCheckedLimitUps: string[];
+  knownDataGaps: string[];
+}
+
+export interface LeaderCycleAiAnalysisRecord {
+  analysisId: string;
+  tradeDate: string;
+  providerUsed?: LlmProvider | null;
+  modelUsed: string;
+  thinkingEffort?: ThinkingEffort | null;
+  reasoningSummary?: string | null;
+  aiCycleStage: LeaderCycleStage;
+  cycleTransitionVerdict: string;
+  prevCycleAuditSummary: string;
+  emergingCycleSummary: string;
+  capitalFlowInsight: string;
+  stockVerdicts: LeaderCycleAiStockVerdict[];
+  counterThesisWarnings: string[];
+  falsificationConditions: string[];
+  consistencyWarnings?: string[];
+  evidenceAuditNote?: string | null;
+  tokenUsage: ResearchTokenUsage | null;
+  createdAt: string;
+}
+
+export interface LeaderCycleSnapshot {
+  snapshotId: string;
+  tradeDate: string;
+  trackedDates: string[];
+  dataScope: 'REAL_PUBLIC_FULL_POOL' | 'LOCAL_CACHE_PARTIAL';
+  cycleStage: LeaderCycleStage;
+  cycleStageRationale: string;
+  todayLimitUpCount: number;
+  todayBrokenCount: number;
+  todayLimitDownCount: number;
+  todaySealRatePct: number | null;
+  todayMaxBoards: number;
+  prevMaxBoards: number;
+  heightTrendLabel: '高度拓展' | '高度持平' | '高度压缩' | 'UNAVAILABLE';
+  historicalCycleContext?: LeaderCycleHistoricalContext;
+  broadIndices?: Array<{
+    symbol: string;
+    name: string;
+    lastPrice: number | null;
+    changePct: number | null;
+    turnoverYi: number | null;
+    aboveMa5: boolean | null;
+    aboveMa20: boolean | null;
+  }>;
+  fullMarketBreadth?: {
+    universeCount: number;
+    advancingCount: number;
+    decliningCount: number;
+    flatCount: number;
+    medianPctChg: number | null;
+    totalTurnoverYi: number | null;
+    netMainFlowYi: number | null;
+  } | null;
+  dragonTigerHighlights?: DragonTigerStockSummary[];
+  dataAudit?: LeaderCycleDataAuditSummary;
+  timeline: LeaderCycleDayMetrics[];
+  onOffCapital: MarketOnOffCapitalSnapshot;
+  prevCycleThemes: LeaderCycleThemeSummary[];
+  emergingThemes: LeaderCycleThemeSummary[];
+  transitionThemes: LeaderCycleThemeSummary[];
+  oldCycleStocks: LeaderCycleStockNode[];
+  newLeaderCandidates: LeaderCycleStockNode[];
+  channelHealth: Array<{
+    channel: string;
+    status: 'LIVE' | 'UNAVAILABLE';
+    detail: string;
+  }>;
+  coverageNote: string;
+  syncedAt: string;
+}
+
 
 
 

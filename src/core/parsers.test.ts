@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  isTencentShareVolumeSymbol,
   parseCninfoAnnouncements,
   parseEastmoneyQuote,
+  parseSinaDailyKline,
   parseSinaQuote,
   parseTencentDailyKline,
   parseTencentQuote,
@@ -80,4 +82,36 @@ test('parseTencentDailyKline and parseCninfoAnnouncements parse real formats cle
   assert.equal(anns.length, 1);
   assert.equal(anns[0].title, '2026年第三季度报告');
   assert.equal(anns[0].adjunctUrl, 'https://static.cninfo.com.cn/finalpage/2026-10-28/123456.PDF');
+});
+
+test('Tencent STAR Market (688/689) volume normalizes shares to lots and Sina BJ50 K-lines parse cleanly', () => {
+  assert.equal(isTencentShareVolumeSymbol('688498.SH'), true);
+  assert.equal(isTencentShareVolumeSymbol('sh689009'), true);
+  assert.equal(isTencentShareVolumeSymbol('600519.SH'), false);
+
+  // Real STAR sample: 源杰科技 sh688498 reports 10,630,471 SHARES -> must convert to 106,305 lots
+  const starKline = parseTencentDailyKline(
+    {
+      code: 0,
+      data: {
+        sh688498: {
+          qfqday: [['2026-12-16', '780.00', '816.00', '820.00', '775.00', '10630471']],
+        },
+      },
+    },
+    'sh688498',
+  );
+  assert.equal(starKline.length, 1);
+  assert.equal(starKline[0].volumeLots, 106305);
+  // Turnover ~86.7亿 instead of 8,674亿!
+  assert.ok(starKline[0].close * starKline[0].volumeLots * 100 < 1e10);
+
+  // Sina BJ50 daily K-line JSON (volume in shares -> lots)
+  const bj50 = parseSinaDailyKline([
+    { day: '2026-12-15', open: '1320.10', high: '1335.00', low: '1310.00', close: '1328.50', volume: '820000000' },
+    { day: '2026-12-16', open: '1330.00', high: '1355.20', low: '1325.00', close: '1350.00', volume: '910000000' },
+  ]);
+  assert.equal(bj50.length, 2);
+  assert.equal(bj50[1].close, 1350);
+  assert.equal(bj50[1].volumeLots, 9100000);
 });

@@ -48,7 +48,15 @@ interface GovernanceSnapshotPayload {
   tradePlans: TradePlanRecord[];
 }
 
-export const PortfolioLedgerPanel: React.FC = () => {
+interface PortfolioLedgerPanelProps {
+  activeSymbol?: string;
+  onSymbolChange?: (symbol: string) => void;
+}
+
+export const PortfolioLedgerPanel: React.FC<PortfolioLedgerPanelProps> = ({
+  activeSymbol,
+  onSymbolChange,
+}) => {
   const [portfolios, setPortfolios] = useState<PortfolioRecord[]>([]);
   const [activePortfolioId, setActivePortfolioId] = useState('p-readonly-main');
   const [activeSubTab, setActiveSubTab] = useState<PortfolioSubTab>('ledger');
@@ -73,11 +81,18 @@ export const PortfolioLedgerPanel: React.FC = () => {
       day: '2-digit',
     }).format(new Date()),
   );
-  const [symbol, setSymbol] = useState('600519.SH');
+  const [symbol, setSymbol] = useState(activeSymbol || '600519.SH');
   const [quantity, setQuantity] = useState(100);
   const [priceCny, setPriceCny] = useState(1532.88);
   const [amountCny, setAmountCny] = useState(500000);
   const [note, setNote] = useState('');
+
+  useEffect(() => {
+    if (activeSymbol && activeSymbol !== symbol) {
+      setSymbol(activeSymbol);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSymbol]);
   const [submitting, setSubmitting] = useState(false);
 
   // Policy & Target Weights Editor state
@@ -637,7 +652,10 @@ export const PortfolioLedgerPanel: React.FC = () => {
                     allowWatchlistToggle={false}
                     ariaLabel="选择交易流水证券标的"
                     placeholder="搜代码 / 名称 / 拼音..."
-                    onSelectSymbol={(sym) => setSymbol(sym)}
+                    onSelectSymbol={(sym) => {
+                      setSymbol(sym);
+                      onSymbolChange?.(sym);
+                    }}
                   />
                 </div>
               )}

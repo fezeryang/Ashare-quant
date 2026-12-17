@@ -14,6 +14,8 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import type { WorkspaceTab } from '../App';
+import type { LlmProbeResult, LlmProvidersRuntimeMeta } from '../domain/types';
+import { StockSearchBar } from './StockSearchBar';
 
 export interface SystemStatusPayload {
   projectName: string;
@@ -23,6 +25,7 @@ export interface SystemStatusPayload {
   storageStatus?: string;
   deepseekConfigured: boolean;
   deepseekModel: string;
+  llmProviders?: LlmProvidersRuntimeMeta;
   tushareConfigured?: boolean;
   tushareStatus?: {
     configured: boolean;
@@ -85,8 +88,13 @@ interface OverviewPanelProps {
   systemStatus: SystemStatusPayload | null;
   loading: boolean;
   error: string | null;
+  activeSymbol: string;
+  recentSymbols: string[];
+  onSelectSymbol: (symbol: string) => void;
   onRefresh: () => void;
   onNavigate: (tab: WorkspaceTab) => void;
+  onNavigateToQuant?: (symbol: string) => void;
+  onNavigateToIntelligence?: (symbol: string) => void;
 }
 
 function fmtCny(val: number | null | undefined): string {
@@ -111,14 +119,14 @@ const WORKSPACE_MODULES: Array<{
   {
     tab: 'market-structure',
     title: '大盘指数与全板块领涨领跌分析',
-    summary: '8 大宽基指数形态、109 行业 12 态轮动四象限、板块内领涨/领跌股气泡与柱状图及 DeepSeek AI 深度诊断。',
+    summary: '8 大宽基指数形态、109 行业轮动四象限、龙头周期切换及 DeepSeek / MiniMax 深度推演诊断。',
     actionLabel: '打开大盘与板块',
     icon: Layers,
   },
   {
     tab: 'intelligence',
-    title: 'DeepSeek 公告情报与反方核查',
-    summary: '同步巨潮资讯公告 PDF 原文与页码偏移，结合财报与持仓调用 DeepSeek 进行正反方深度研判。',
+    title: 'AI 公告情报与深度反方核查',
+    summary: '同步巨潮资讯公告 PDF 原文与页码偏移，结合财报与持仓调用 DeepSeek / MiniMax 进行正反方深度研判。',
     actionLabel: '打开情报分析',
     icon: FileSearch,
   },
@@ -156,11 +164,65 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = ({
   systemStatus,
   loading,
   error,
+  activeSymbol,
+  recentSymbols,
+  onSelectSymbol,
   onRefresh,
   onNavigate,
+  onNavigateToQuant,
+  onNavigateToIntelligence,
 }) => {
   const portfolio = systemStatus?.primaryPortfolio;
   const metrics = systemStatus?.overviewMetrics;
+  const [probingModel, setProbingModel] = React.useState(false);
+  const [probeTarget, setProbeTarget] = React.useState<'MINIMAX' | 'DEEPSEEK'>('MINIMAX');
+  const [probeResult, setProbeResult] = React.useState<LlmProbeResult | null>(null);
+  const [probeError, setProbeError] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (systemStatus?.llmProviders) {
+      if (systemStatus.llmProviders.minimax.configured) {
+        setProbeTarget('MINIMAX');
+      } else if (systemStatus.llmProviders.deepseek.configured) {
+        setProbeTarget('DEEPSEEK');
+      }
+    }
+  }, [
+    systemStatus?.llmProviders?.minimax?.configured,
+    systemStatus?.llmProviders?.deepseek?.configured,
+  ]);
+
+  const handleProbeLlm = async (targetProvider: 'MINIMAX' | 'DEEPSEEK') => {
+    setProbingModel(true);
+    setProbeError(null);
+    try {
+      const targetModel =
+        targetProvider === 'MINIMAX'
+          ? (systemStatus?.llmProviders?.minimax?.model ?? 'MiniMax-M2.7')
+          : (systemStatus?.llmProviders?.deepseek?.model ?? 'deepseek-v4-pro');
+      const res = await fetch('/api/system/llm-probe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          provider: targetProvider,
+          model: targetModel,
+          thinkingEffort: 'low',
+        }),
+      });
+      const json = (await res.json()) as { probe?: LlmProbeResult; error?: string };
+      if (!res.ok || !json.probe) {
+        throw new Error(json.error || `HTTP ${res.status}`);
+      }
+      setProbeResult(json.probe);
+      if (json.probe.ok) {
+        onRefresh();
+      }
+    } catch (err) {
+      setProbeError(err instanceof Error ? err.message : '模型连通性验证请求失败');
+    } finally {
+      setProbingModel(false);
+    }
+  };
 
   return (
     <div className="space-y-8">
@@ -213,6 +275,83 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = ({
         </div>
       )}
 
+      {/* Global Active Stock Sync Strip: pick once on homepage, auto-carried across every tab */}
+      <section className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-wrap items-center gap-3">
+            <div>
+              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                当前全局联动标的（切换行情 / 情报 / 估值 / 账簿 / 风控自动同步，无需重复输入）
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-2">
+                <span className="font-mono text-base font-semibold text-slate-900 tabular-nums dark:text-slate-100">
+                  {activeSymbol}
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {recentSymbols.map((sym) => {
+                    const selected = sym === activeSymbol;
+                    return (
+                      <button
+                        key={sym}
+                        type="button"
+                        onClick={() => onSelectSymbol(sym)}
+                        className={`rounded border px-2 py-0.5 font-mono text-[11px] transition-colors ${
+                          selected
+                            ? 'border-slate-900 bg-slate-900 text-white dark:border-sky-500 dark:bg-sky-600'
+                            : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                        }`}
+                      >
+                        {sym}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <StockSearchBar
+              compact
+              clearOnSelect
+              selectedSymbol={activeSymbol}
+              className="w-56 sm:w-64"
+              allowWatchlistToggle={false}
+              ariaLabel="在总览页选择全局联动 A 股标的"
+              placeholder="搜代码 / 名称锁定全局标的..."
+              onSelectSymbol={onSelectSymbol}
+            />
+            <button
+              type="button"
+              onClick={() => onNavigate('terminal')}
+              className="whitespace-nowrap rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            >
+              行情 K 线 →
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onNavigateToQuant ? onNavigateToQuant(activeSymbol) : onNavigate('quant')
+              }
+              className="whitespace-nowrap rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            >
+              三表与估值带 →
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onNavigateToIntelligence
+                  ? onNavigateToIntelligence(activeSymbol)
+                  : onNavigate('intelligence')
+              }
+              className="whitespace-nowrap rounded-md bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-slate-800 dark:bg-sky-600 dark:hover:bg-sky-500"
+            >
+              DeepSeek 360° →
+            </button>
+          </div>
+        </div>
+      </section>
+
       {/* 4-column genuine production summary strip */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
@@ -249,10 +388,10 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = ({
 
         <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
           <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
-            <span>DeepSeek AI 分析引擎</span>
+            <span>AI 推理与分析引擎</span>
             <Cpu
               className={`h-4 w-4 ${
-                systemStatus?.deepseekConfigured
+                (systemStatus?.llmProviders?.anyConfigured ?? systemStatus?.deepseekConfigured)
                   ? 'text-emerald-600 dark:text-emerald-400'
                   : 'text-amber-600 dark:text-amber-400'
               }`}
@@ -261,31 +400,115 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = ({
           </div>
           <div
             className={`mt-2 font-mono text-xl font-semibold ${
-              systemStatus?.deepseekConfigured
+              (systemStatus?.llmProviders?.anyConfigured ?? systemStatus?.deepseekConfigured)
                 ? 'text-emerald-700 dark:text-emerald-400'
                 : 'text-amber-700 dark:text-amber-400'
             }`}
           >
             {loading
               ? '检查中...'
-              : systemStatus?.deepseekConfigured
+              : (systemStatus?.llmProviders?.anyConfigured ?? systemStatus?.deepseekConfigured)
                 ? '已就绪'
                 : '待配置密钥'}
           </div>
-          <div className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-            {systemStatus?.deepseekConfigured
-              ? `模型：${systemStatus.deepseekModel}（严格只读分析）`
-              : '请在环境变量配置 DEEPSEEK_API_KEY'}
+          <div className="mt-2 space-y-0.5 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+            <div>
+              DeepSeek：
+              {systemStatus?.deepseekConfigured ? (
+                <span className="font-mono text-emerald-700 dark:text-emerald-400">
+                  {systemStatus.deepseekModel}
+                </span>
+              ) : (
+                <span>未配 DEEPSEEK_API_KEY</span>
+              )}
+            </div>
+            <div>
+              MiniMax 套餐：
+              {systemStatus?.llmProviders?.minimax?.configured ? (
+                <span className="font-mono text-emerald-700 dark:text-emerald-400">
+                  {systemStatus.llmProviders.minimax.model}（支持思考度调节）
+                </span>
+              ) : (
+                <span>未配 MINIMAX_API_KEY</span>
+              )}
+            </div>
           </div>
           <div className="mt-2 border-t border-slate-100 pt-2 text-[11px] text-slate-500 dark:border-slate-800 dark:text-slate-400">
-            Tushare 中转：
-            {systemStatus?.tushareConfigured ? (
-              <span className="font-medium text-emerald-700 dark:text-emerald-400">
-                已就绪（{systemStatus.tushareStatus?.maxRequestsPerMinute ?? 95}次/分 ·{' '}
-                {systemStatus.tushareStatus?.maxRetries ?? 4}次重试）
-              </span>
-            ) : (
-              <span>待配置 TUSHARE_TOKEN（已启用公开智能检索）</span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                Tushare 中转：
+                {systemStatus?.tushareConfigured ? (
+                  <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                    已就绪（{systemStatus.tushareStatus?.maxRequestsPerMinute ?? 95}次/分 ·{' '}
+                    {systemStatus.tushareStatus?.maxRetries ?? 4}次重试）
+                  </span>
+                ) : (
+                  <span>待配置 TUSHARE_TOKEN（已启用公开智能检索）</span>
+                )}
+              </div>
+              {(systemStatus?.llmProviders?.anyConfigured ?? systemStatus?.deepseekConfigured) && (
+                <div className="flex items-center gap-1.5">
+                  <select
+                    aria-label="选择待拉取验证的 AI 服务商"
+                    value={probeTarget}
+                    onChange={(e) => setProbeTarget(e.target.value === 'DEEPSEEK' ? 'DEEPSEEK' : 'MINIMAX')}
+                    className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                  >
+                    <option value="MINIMAX">MiniMax 套餐</option>
+                    <option value="DEEPSEEK">DeepSeek</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => void handleProbeLlm(probeTarget)}
+                    disabled={probingModel}
+                    className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                  >
+                    {probingModel ? '拉取验证中...' : '拉取并验证连通'}
+                  </button>
+                </div>
+              )}
+            </div>
+            {probeError && (
+              <div className="mt-1.5 rounded bg-rose-50 px-2 py-1 text-[11px] text-rose-700 dark:bg-rose-950/40 dark:text-rose-300">
+                验证失败：{probeError}
+              </div>
+            )}
+            {probeResult && (
+              <div
+                className={`mt-1.5 rounded border px-2.5 py-2 text-[11px] leading-relaxed ${
+                  probeResult.ok
+                    ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900 dark:border-emerald-800/60 dark:bg-emerald-950/30 dark:text-emerald-200'
+                    : 'border-rose-200 bg-rose-50/70 text-rose-900 dark:border-rose-800/60 dark:bg-rose-950/30 dark:text-rose-200'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-1 font-medium">
+                  <span>
+                    {probeResult.ok ? '实测可用' : '连通失败'} · {probeResult.modelTested}
+                  </span>
+                  <span className="font-mono text-[10px]">
+                    {probeResult.latencyMs}ms
+                    {probeResult.verifiedProtocol ? ` · ${probeResult.verifiedProtocol}` : ''}
+                  </span>
+                </div>
+                {probeResult.verifiedBaseUrl && (
+                  <div className="mt-0.5 break-all font-mono text-[10px] opacity-80">
+                    接入端点：{probeResult.verifiedBaseUrl}
+                  </div>
+                )}
+                {probeResult.replyPreview && (
+                  <div className="mt-0.5">
+                    实测回复：{probeResult.replyPreview}
+                  </div>
+                )}
+                <div className="mt-0.5 opacity-85">
+                  可用模型（{probeResult.pulledModels.length}）：{probeResult.pulledModels.join('、')}
+                </div>
+                {!probeResult.ok && probeResult.error && (
+                  <div className="mt-0.5 break-words text-rose-700 dark:text-rose-300">
+                    原因：{probeResult.error}
+                  </div>
+                )}
+              </div>
             )}
           </div>
         </div>

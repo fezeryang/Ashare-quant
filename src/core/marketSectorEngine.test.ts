@@ -481,22 +481,70 @@ test('evaluateOversoldBounceCandidate enforces ST/one-word veto and penalizes A-
   assert.equal(healthy.rejectedByHeavyLimitDown, false);
   assert.ok(healthy.bounceScore >= 75);
 
-  // A-B8 heavy-volume limit-down trap -> flagged & capped <= 38
+  // Sealed limit-down hard veto -> MUST return null (never recommend sealed limit-down as oversold bounce!)
+  assert.equal(
+    evaluateOversoldBounceCandidate({
+      symbol: '603629.SH',
+      name: '利通电子',
+      industry: '电子元件',
+      board: 'SH_MAIN',
+      stStatus: 'NORMAL',
+      close: 9.0,
+      pctChg: -10.0,
+      fiveDayPctChg: -14.0,
+      fiveDayHigh: 10.6,
+      turnoverCny: 9e8,
+      turnoverRatePct: 12.5,
+      volExpansionRatio: 2.4,
+      closePositionInRange: 0.0,
+      isLimitDown: true,
+      isOneWordLimitDown: false,
+      hadPriorActiveDay: true,
+      sectorTurnoverRankPct: 0.9,
+    }),
+    null,
+  );
+
+  // Missing multi-day history (fiveDayPctChg === null) -> MUST return null
+  assert.equal(
+    evaluateOversoldBounceCandidate({
+      symbol: '002685.SZ',
+      name: '华东重机',
+      industry: '专用设备',
+      board: 'SZ_MAIN',
+      stStatus: 'NORMAL',
+      close: 9.2,
+      pctChg: -8.2,
+      fiveDayPctChg: null,
+      fiveDayHigh: 10.2,
+      turnoverCny: 5e8,
+      turnoverRatePct: 8.5,
+      volExpansionRatio: null,
+      closePositionInRange: 0.2,
+      isLimitDown: false,
+      isOneWordLimitDown: false,
+      hadPriorActiveDay: false,
+      sectorTurnoverRankPct: 0.8,
+    }),
+    null,
+  );
+
+  // A-B8 heavy-volume near-limit-down trap (not sealed, -9.1% on 2.4x vol) -> flagged & capped <= 38
   const trap = evaluateOversoldBounceCandidate({
     symbol: '600888.SH',
-    name: '巨量跌停陷阱',
+    name: '巨量重挫陷阱',
     industry: '锂电池',
     board: 'SH_MAIN',
     stStatus: 'NORMAL',
-    close: 9.0,
-    pctChg: -10.0,
+    close: 9.09,
+    pctChg: -9.1,
     fiveDayPctChg: -14.0,
     fiveDayHigh: 10.6,
     turnoverCny: 9e8,
     turnoverRatePct: 18.5,
     volExpansionRatio: 2.4,
-    closePositionInRange: 0.0,
-    isLimitDown: true,
+    closePositionInRange: 0.1,
+    isLimitDown: false,
     isOneWordLimitDown: false,
     hadPriorActiveDay: true,
     sectorTurnoverRankPct: 0.9,

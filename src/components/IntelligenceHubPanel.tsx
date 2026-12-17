@@ -27,13 +27,16 @@ import type {
   HarnessToolDef,
   InjectionAuditReport,
   IntelligenceEvent,
+  LlmProvidersRuntimeMeta,
   PdfIngestStatus,
   ResearchReviewStatus,
   ResearchRun,
   StructuredEventType,
   TerminalResearchContext,
+  ThinkingEffort,
   ToolAuditLog,
 } from '../domain/types';
+import { LlmModelSelect, ThinkingEffortSelect } from './common/LlmModelControls';
 
 type HubAnnouncementItem = AnnouncementItem & {
   ingestedStatus?: PdfIngestStatus | null;
@@ -89,6 +92,7 @@ interface HarnessMetaPayload {
   deepseekConfigured: boolean;
   deepseekModel: string;
   availableModels: string[];
+  llmProviders?: LlmProvidersRuntimeMeta;
 }
 
 function formatShanghaiTimestamp(iso: string | null | undefined): string {
@@ -112,7 +116,9 @@ export interface IntelligenceHubPanelProps {
   requestedSourceLabel?: string | null;
   requestedContext?: TerminalResearchContext | string | null;
   requestNonce?: number;
+  onSymbolChange?: (symbol: string) => void;
   onNavigateToTerminal?: (symbol: string) => void;
+  onOpenLeaderCycle?: () => void;
 }
 
 export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
@@ -121,7 +127,9 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
   requestedSourceLabel,
   requestedContext,
   requestNonce,
+  onSymbolChange,
   onNavigateToTerminal,
+  onOpenLeaderCycle,
 }) => {
   const [subTab, setSubTab] = useState<HubSubTab>(requestedSubTab ?? 'short-term');
   const [selectedSymbol, setSelectedSymbol] = useState<string>(requestedSymbol || '600519.SH');
@@ -153,7 +161,8 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
   const [runs, setRuns] = useState<ResearchRun[]>([]);
   const [auditLogs, setAuditLogs] = useState<ToolAuditLog[]>([]);
   const [selectedSkillId, setSelectedSkillId] = useState<HarnessSkillId>('skill-event-extract');
-  const [selectedModel, setSelectedModel] = useState<string>('default');
+  const [selectedModel, setSelectedModel] = useState<string>('');
+  const [thinkingEffort, setThinkingEffort] = useState<ThinkingEffort>('high');
   const [maxToolTurns, setMaxToolTurns] = useState<number>(3);
   const [selectedAnnouncementId, setSelectedAnnouncementId] = useState<string>('');
   const [focusPrompt, setFocusPrompt] = useState<string>(
@@ -221,6 +230,9 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
       if (metaRes.ok) {
         const meta = (await metaRes.json()) as HarnessMetaPayload;
         setHarnessMeta(meta);
+        if (meta.llmProviders?.defaultThinkingEffort) {
+          setThinkingEffort((prev) => prev || meta.llmProviders!.defaultThinkingEffort);
+        }
       }
       if (runsRes.ok) {
         const runsPayload = (await runsRes.json()) as {
@@ -269,7 +281,7 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
           ? '已定位至中短线财报因子与智能问答'
           : targetTab === 'short-term'
             ? '已定位至短线龙头与情绪雷达'
-            : '可直接发起 DeepSeek 深度研判';
+            : '可直接发起 DeepSeek / MiniMax 深度研判';
       setNoticeMsg(`已从「${from}」跳转至 ${requestedSymbol}，${targetDesc}。`);
       window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
     }
@@ -354,6 +366,7 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
     const cleaned = customSymbolInput.trim().toUpperCase();
     if (!cleaned) return;
     setSelectedSymbol(cleaned);
+    onSymbolChange?.(cleaned);
     setCustomSymbolInput('');
   };
 
@@ -371,7 +384,8 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
           announcementId: selectedAnnouncementId || null,
           focusPrompt: customPromptOverride ?? focusPrompt,
           pauseAfterStep: pauseAfterEvidence ? 1 : undefined,
-          requestedModel: selectedModel === 'default' ? null : selectedModel,
+          requestedModel: selectedModel && selectedModel !== 'default' ? selectedModel : null,
+          thinkingEffort,
           maxToolTurns,
         }),
       });
@@ -564,10 +578,10 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
         <div className="flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
           <div className="min-w-0">
             <h1 className="text-lg font-semibold tracking-tight text-slate-900 dark:text-slate-100">
-              DeepSeek 投研情报与 AI 能力中心
+              AI 投研情报与多模型能力中心（DeepSeek · MiniMax 套餐）
             </h1>
             <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-              全市场短线情绪周期与龙头/先手潜伏预判、7×24 实时快讯催化、中短线 6 因子财报拆解、巨潮公告 PDF 页码溯源与独立反方核查；严格只读，零交易写库权限。
+              全市场短线情绪周期与龙头/先手潜伏预判、7×24 实时快讯催化、中短线 6 因子财报拆解、巨潮公告 PDF 页码溯源与独立反方核查；支持思考度调节与通俗清晰研判，严格只读，零交易写库权限。
             </p>
           </div>
 
@@ -578,6 +592,7 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
               onChange={(e) => {
                 if (e.target.value !== '__custom__') {
                   setSelectedSymbol(e.target.value);
+                  onSymbolChange?.(e.target.value);
                 }
               }}
               className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
@@ -638,17 +653,24 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
             </div>
           </div>
           <div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">DeepSeek 推理引擎</div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">AI 推理引擎 (DeepSeek / MiniMax)</div>
             <div
               className={`mt-0.5 font-mono text-sm font-semibold ${
-                harnessMeta?.deepseekConfigured
+                harnessMeta?.llmProviders?.anyConfigured || harnessMeta?.deepseekConfigured
                   ? 'text-emerald-700 dark:text-emerald-400'
                   : 'text-amber-700 dark:text-amber-400'
               }`}
             >
-              {harnessMeta?.deepseekConfigured
-                ? `已就绪 · ${harnessMeta.deepseekModel}`
-                : '仅确定性证据模式'}
+              {harnessMeta?.llmProviders?.anyConfigured
+                ? `已就绪 · ${[
+                    harnessMeta.llmProviders.deepseek.configured ? 'DeepSeek' : null,
+                    harnessMeta.llmProviders.minimax.configured ? 'MiniMax 套餐' : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' + ')}`
+                : harnessMeta?.deepseekConfigured
+                  ? `已就绪 · 深度推演 ${harnessMeta.deepseekModel}`
+                  : '仅确定性证据模式'}
             </div>
           </div>
           <div>
@@ -666,7 +688,7 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
             { id: 'stock-forecast' as const, label: '个股360°前瞻预测', icon: Compass },
             { id: 'factor-qa' as const, label: '中短线因子与智能问答', icon: BarChart3 },
             { id: 'events' as const, label: '情报事件与 PDF 溯源', icon: FileText },
-            { id: 'harness' as const, label: 'DeepSeek 投研工作台', icon: Sparkles },
+            { id: 'harness' as const, label: 'AI 深度投研工作台', icon: Sparkles },
             { id: 'skills' as const, label: 'Skill 与 Tool 能力中心', icon: BookOpen },
             { id: 'security' as const, label: '安全边界与注入审计', icon: ShieldAlert },
           ].map((tab) => {
@@ -715,18 +737,22 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
       {subTab === 'short-term' && (
         <ShortTermRadarSubPanel
           symbol={selectedSymbol}
-          deepseekConfigured={Boolean(harnessMeta?.deepseekConfigured)}
+          deepseekConfigured={Boolean(harnessMeta?.llmProviders?.anyConfigured ?? harnessMeta?.deepseekConfigured)}
           deepseekModel={harnessMeta?.deepseekModel ?? 'deepseek-chat'}
-          availableModels={harnessMeta?.availableModels ?? ['deepseek-chat', 'deepseek-reasoner']}
+          availableModels={harnessMeta?.availableModels ?? ['deepseek-v4-pro', 'deepseek-reasoner', 'deepseek-chat', 'MiniMax-M2.7', 'MiniMax-M2.7-highspeed', 'MiniMax-M2.5']}
+          llmProviders={harnessMeta?.llmProviders}
           onSelectSymbol={(sym) => {
             setSelectedSymbol(sym);
+            onSymbolChange?.(sym);
             setNoticeMsg(`已切换当前聚焦标的至 ${sym}。`);
           }}
           onInspectFactorDeepDive={(sym) => {
             setSelectedSymbol(sym);
+            onSymbolChange?.(sym);
             setSubTab('factor-qa');
           }}
           onNavigateToTerminal={onNavigateToTerminal}
+          onOpenLeaderCycle={onOpenLeaderCycle}
         />
       )}
 
@@ -734,20 +760,22 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
       {subTab === 'stock-forecast' && (
         <StockPredictiveForecastSubPanel
           symbol={selectedSymbol}
-          deepseekConfigured={Boolean(harnessMeta?.deepseekConfigured)}
-          deepseekModel={harnessMeta?.deepseekModel ?? 'deepseek-chat'}
-          availableModels={harnessMeta?.availableModels ?? ['deepseek-chat', 'deepseek-reasoner']}
+          deepseekConfigured={Boolean(harnessMeta?.llmProviders?.anyConfigured ?? harnessMeta?.deepseekConfigured)}
+          deepseekModel={harnessMeta?.llmProviders?.defaultComplexModel ?? harnessMeta?.deepseekModel ?? 'deepseek-v4-pro'}
+          availableModels={harnessMeta?.availableModels ?? ['deepseek-v4-pro', 'deepseek-reasoner', 'deepseek-chat', 'MiniMax-M2.7', 'MiniMax-M2.7-highspeed', 'MiniMax-M2.5']}
+          llmProviders={harnessMeta?.llmProviders}
           onNavigateToTerminal={onNavigateToTerminal}
         />
       )}
 
-      {/* SUBTAB 1: A-Share Mid-Short Term 6-Factor Decomposition & DeepSeek Grounded Q&A */}
+      {/* SUBTAB 1: A-Share Mid-Short Term 6-Factor Decomposition & Multi-Provider Grounded Q&A */}
       {subTab === 'factor-qa' && (
         <MidShortFactorQaSubPanel
           symbol={selectedSymbol}
-          deepseekConfigured={Boolean(harnessMeta?.deepseekConfigured)}
+          deepseekConfigured={Boolean(harnessMeta?.llmProviders?.anyConfigured ?? harnessMeta?.deepseekConfigured)}
           deepseekModel={harnessMeta?.deepseekModel ?? 'deepseek-chat'}
-          availableModels={harnessMeta?.availableModels ?? ['deepseek-chat', 'deepseek-reasoner']}
+          availableModels={harnessMeta?.availableModels ?? ['deepseek-v4-pro', 'deepseek-reasoner', 'deepseek-chat', 'MiniMax-M2.7', 'MiniMax-M2.7-highspeed', 'MiniMax-M2.5']}
+          llmProviders={harnessMeta?.llmProviders}
           selectedAnnouncementId={selectedAnnouncementId}
           onInspectCitation={handleInspectCitation}
           onDataSynced={() => {
@@ -846,7 +874,7 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
                                 }}
                                 className="whitespace-nowrap rounded bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-slate-800 dark:bg-sky-600 dark:hover:bg-sky-500"
                               >
-                                DeepSeek 研判
+                                AI 深度研判
                               </button>
                             </>
                           ) : (
@@ -1170,10 +1198,10 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
               <div className="border-b border-slate-100 pb-3 dark:border-slate-800">
                 <h2 className="flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-slate-100">
                   <Cpu className="h-4 w-4 text-slate-500" aria-hidden="true" />
-                  <span>发起只读 DeepSeek 投研任务</span>
+                  <span>发起只读 AI 深度投研任务</span>
                 </h2>
                 <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                  支持模型路由选择、工具调用轮次预算与断点暂停审批。
+                  支持 DeepSeek / MiniMax 套餐路由、思考度调节、工具预算与断点暂停审批。
                 </p>
               </div>
 
@@ -1201,32 +1229,37 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
                   )}
                 </div>
 
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-5">
-                  <div className="sm:col-span-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-6">
+                  <div className="sm:col-span-6">
                     <label className="block font-medium text-slate-700 dark:text-slate-300">
-                      模型路由
+                      模型路由（DeepSeek / MiniMax 套餐）
                     </label>
-                    <select
-                      aria-label="选择 DeepSeek 模型路由"
+                    <LlmModelSelect
+                      ariaLabel="选择投研工作台模型路由"
                       value={selectedModel}
+                      llmProviders={harnessMeta?.llmProviders}
+                      allowAutoOption
+                      autoOptionLabel={`按任务智能默认 (${harnessMeta?.llmProviders?.defaultComplexModel ?? harnessMeta?.deepseekModel ?? 'deepseek-chat'})`}
                       disabled={selectedSkillDef ? !selectedSkillDef.requiresLlmForDeepSynthesis : false}
-                      onChange={(e) => setSelectedModel(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                    >
-                      <option value="default">
-                        默认 ({harnessMeta?.deepseekModel ?? 'deepseek-chat'})
-                      </option>
-                      {(harnessMeta?.availableModels ?? ['deepseek-chat', 'deepseek-reasoner']).map(
-                        (m) => (
-                          <option key={m} value={m}>
-                            {m}
-                          </option>
-                        ),
-                      )}
-                    </select>
+                      onChange={setSelectedModel}
+                      className="mt-1 w-full py-2"
+                    />
                   </div>
 
-                  <div className="sm:col-span-2">
+                  <div className="sm:col-span-3">
+                    <label className="block font-medium text-slate-700 dark:text-slate-300">
+                      思考深度
+                    </label>
+                    <ThinkingEffortSelect
+                      ariaLabel="投研工作台思考度"
+                      value={thinkingEffort}
+                      disabled={selectedSkillDef ? !selectedSkillDef.requiresLlmForDeepSynthesis : false}
+                      onChange={setThinkingEffort}
+                      className="mt-1 w-full py-2"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-3">
                     <label className="block font-medium text-slate-700 dark:text-slate-300">
                       工具预算
                     </label>
@@ -1234,7 +1267,7 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
                       aria-label="工具调用预算轮次"
                       value={maxToolTurns}
                       onChange={(e) => setMaxToolTurns(Number(e.target.value))}
-                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                     >
                       <option value={1}>1 轮</option>
                       <option value={2}>2 轮</option>

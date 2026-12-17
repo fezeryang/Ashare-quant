@@ -41,7 +41,7 @@ export const BROAD_INDEX_CATALOG: readonly BroadIndexMeta[] = [
   { symbol: '899050.BJ', name: '北证50', prefixed: 'bj899050', category: 'BSE' },
 ];
 
-const ALLOWED_INDEX_HOSTS = new Set(['qt.gtimg.cn', 'web.ifzq.gtimg.cn']);
+const ALLOWED_INDEX_HOSTS = new Set(['qt.gtimg.cn', 'web.ifzq.gtimg.cn', 'money.finance.sina.com.cn']);
 
 /**
  * Enforce strict HTTPS host allowlist for broad index quotes & K-lines (anti-SSRF).
@@ -338,12 +338,14 @@ export function classifyStockRisingState(params: {
   threeDayPctChg: number | null;
   volExpansionRatio: number | null;
   closePositionInRange: number;
+  hasRealIntradayOhlc?: boolean;
   consecutiveLimitUps: number;
   isLimitUp: boolean;
   isOneWordLimitUp: boolean;
   isBrokenLimitUp: boolean;
 }): { stateTag: StockMomentumState; stateReason: string } {
   const vol = params.volExpansionRatio;
+  const realOhlc = params.hasRealIntradayOhlc !== false;
   if (params.isOneWordLimitUp) {
     return {
       stateTag: '一字缩量顶板',
@@ -365,7 +367,7 @@ export function classifyStockRisingState(params: {
   if (params.isBrokenLimitUp) {
     return {
       stateTag: '冲板回落分歧',
-      stateReason: `盘中触及涨停后开板（收盘位 ${Math.round(params.closePositionInRange * 100)}%），高位换手分歧加剧`,
+      stateReason: `盘中触及涨停后开板${realOhlc ? `（收盘位 ${Math.round(params.closePositionInRange * 100)}%）` : ''}，高位换手分歧加剧`,
     };
   }
   if (
@@ -376,18 +378,21 @@ export function classifyStockRisingState(params: {
   ) {
     return {
       stateTag: '低位放量反包',
-      stateReason: `前期回撤后放量反包（${vol !== null ? `${vol.toFixed(2)}x，` : ''}收盘承接 ${Math.round(params.closePositionInRange * 100)}%），资金右侧回流`,
+      stateReason: `前期回撤后放量反包（${vol !== null ? `${vol.toFixed(2)}x` : '资金回流'}${realOhlc ? `，收盘承接 ${Math.round(params.closePositionInRange * 100)}%` : ''}），资金右侧回流`,
     };
   }
-  if (params.pctChg >= 3.0 && ((vol !== null && vol >= 1.25) || params.closePositionInRange >= 0.72)) {
+  if (
+    params.pctChg >= 3.0 &&
+    ((vol !== null && vol >= 1.25) || (realOhlc && params.closePositionInRange >= 0.72) || (!realOhlc && params.pctChg >= 5.0))
+  ) {
     return {
       stateTag: '趋势放量主升',
-      stateReason: `放量强势走高（收盘位 ${Math.round(params.closePositionInRange * 100)}%${vol !== null ? `，量能 ${vol.toFixed(2)}x` : ''}），买盘主动承接`,
+      stateReason: `强势走高（${realOhlc ? `收盘位 ${Math.round(params.closePositionInRange * 100)}%` : `涨幅 +${params.pctChg.toFixed(2)}%`}${vol !== null ? `，量能 ${vol.toFixed(2)}x` : ''}），买盘主动承接`,
     };
   }
   return {
     stateTag: '缩量温和跟涨',
-    stateReason: `跟随板块温和走高（${vol !== null ? `量能 ${vol.toFixed(2)}x` : '量能温和'}），需观察后续补量持续性`,
+    stateReason: `跟随板块温和走高（${vol !== null ? `量能 ${vol.toFixed(2)}x` : '暂缺前日量能对比'}），需观察后续补量持续性`,
   };
 }
 
@@ -400,12 +405,14 @@ export function classifyStockFallingState(params: {
   fiveDayPctChg: number | null;
   volExpansionRatio: number | null;
   closePositionInRange: number;
+  hasRealIntradayOhlc?: boolean;
   consecutiveLimitDowns: number;
   isLimitDown: boolean;
   isOneWordLimitDown: boolean;
   isBrokenLimitUp: boolean;
 }): { stateTag: StockMomentumState; stateReason: string } {
   const vol = params.volExpansionRatio;
+  const realOhlc = params.hasRealIntradayOhlc !== false;
   if (params.isOneWordLimitDown || (params.isLimitDown && params.consecutiveLimitDowns >= 2)) {
     return {
       stateTag: '一字跌停核按钮',
@@ -418,7 +425,7 @@ export function classifyStockFallingState(params: {
       stateReason: `放量砸至跌停板${vol !== null ? `（量能 ${vol.toFixed(2)}x）` : ''}，恐慌踩踏盘集中出清`,
     };
   }
-  if (params.isBrokenLimitUp || (params.highPctFromPrevClose >= 6.0 && params.pctChg <= -2.0)) {
+  if (params.isBrokenLimitUp || (realOhlc && params.highPctFromPrevClose >= 6.0 && params.pctChg <= -2.0)) {
     return {
       stateTag: '炸板大面回落',
       stateReason: `盘中冲高 +${params.highPctFromPrevClose.toFixed(1)}% 后大幅跳水至 ${params.pctChg.toFixed(2)}%，套牢盘沉重`,
@@ -435,15 +442,18 @@ export function classifyStockFallingState(params: {
       stateReason: `近 5 日高位累积涨幅后放量砸盘（${vol !== null ? `${vol.toFixed(2)}x` : '资金兑现'}），谨防主升转退潮`,
     };
   }
-  if (params.pctChg <= -3.2 && ((vol !== null && vol >= 1.18) || params.closePositionInRange <= 0.25)) {
+  if (
+    params.pctChg <= -3.2 &&
+    ((vol !== null && vol >= 1.18) || (realOhlc && params.closePositionInRange <= 0.25) || (!realOhlc && params.pctChg <= -5.5))
+  ) {
     return {
       stateTag: '破位放量下杀',
-      stateReason: `放量收于日内低位（收盘位 ${Math.round(params.closePositionInRange * 100)}%${vol !== null ? `，量能 ${vol.toFixed(2)}x` : ''}），空头宣泄尚未企稳`,
+      stateReason: `破位下杀（${realOhlc ? `收盘位 ${Math.round(params.closePositionInRange * 100)}%` : `跌幅 ${params.pctChg.toFixed(2)}%`}${vol !== null ? `，量能 ${vol.toFixed(2)}x` : ''}），空头宣泄尚未企稳`,
     };
   }
   return {
     stateTag: '缩量阴跌寻底',
-    stateReason: `交投萎缩阴跌走弱（${vol !== null ? `量能 ${vol.toFixed(2)}x` : '承接清淡'}），缺乏主动买盘护盘`,
+    stateReason: `交投偏弱阴跌走低（${vol !== null ? `量能 ${vol.toFixed(2)}x` : '暂缺前日量能对比'}），缺乏主动买盘护盘`,
   };
 }
 
@@ -507,18 +517,30 @@ export function classifySectorRegimeState(params: {
       params.avgPctChg >= 0.8 &&
       params.threeDayAvgPctChg !== null &&
       params.threeDayAvgPctChg <= params.avgPctChg - 0.8 &&
-      (params.turnoverDeltaPct === null || params.turnoverDeltaPct >= 5)
+      params.turnoverDeltaPct !== null &&
+      params.turnoverDeltaPct >= 5
     ) {
       return {
         regimeCategory: 'LEADING_RISE',
         regimeState: '放量底部启动',
-        regimeRationale: `前 3 日偏弱（${params.threeDayAvgPctChg.toFixed(2)}%）今日放量转强至 +${params.avgPctChg.toFixed(2)}%，呈现右侧启动切换特征`,
+        regimeRationale: `前 3 日偏弱（${params.threeDayAvgPctChg.toFixed(2)}%）今日放量 +${params.turnoverDeltaPct.toFixed(1)}% 转强至 +${params.avgPctChg.toFixed(2)}%，呈现右侧启动切换特征`,
+      };
+    }
+    if (params.turnoverDeltaPct !== null && params.turnoverDeltaPct >= 10) {
+      return {
+        regimeCategory: 'LEADING_RISE',
+        regimeState: '放量底部启动',
+        regimeRationale: `板块均涨 +${params.avgPctChg.toFixed(2)}% 且较前日显著放量 +${params.turnoverDeltaPct.toFixed(1)}%（上涨率 ${params.advancingPct.toFixed(0)}%），增量资金主动切入`,
       };
     }
     return {
       regimeCategory: 'LEADING_RISE',
       regimeState: '缩量弱修复',
-      regimeRationale: `板块均涨 +${params.avgPctChg.toFixed(2)}%${params.turnoverDeltaPct !== null ? `，成交变化 ${params.turnoverDeltaPct >= 0 ? '+' : ''}${params.turnoverDeltaPct.toFixed(1)}%` : ''}，属温和修复轮动，需观察次日接力`,
+      regimeRationale: `板块均涨 +${params.avgPctChg.toFixed(2)}%（${
+        params.turnoverDeltaPct !== null
+          ? `较前日成交 ${params.turnoverDeltaPct >= 0 ? '+' : ''}${params.turnoverDeltaPct.toFixed(1)}%`
+          : '缺前日量能对比'
+      }），属温和修复轮动，需观察次日接力`,
     };
   }
 
@@ -775,6 +797,18 @@ export function computeDualFeedbackMetrics(params: {
       if (avgPrior > 0) marketVolumeRatioVs5d = round2(latestAmt / avgPrior);
     }
   }
+  // Real fallback from broad market indices (000001.SH + 399001.SZ 20D K-lines) when multi-day full-market turnovers are unavailable
+  if (marketVolumeRatioVs5d === null) {
+    const coreIdxRatios = params.indices
+      .filter((i) => i.symbol === '000001.SH' || i.symbol === '399001.SZ')
+      .map((i) => i.volExpansionRatio)
+      .filter((v): v is number => v !== null && Number.isFinite(v) && v > 0);
+    if (coreIdxRatios.length > 0) {
+      marketVolumeRatioVs5d = round2(
+        coreIdxRatios.reduce((a, b) => a + b, 0) / coreIdxRatios.length,
+      );
+    }
+  }
 
   const shIndex = params.indices.find((i) => i.symbol === '000001.SH') ?? params.indices[0] ?? null;
   const indexMa5BiasPct =
@@ -1015,13 +1049,16 @@ export function evaluateOversoldBounceCandidate(params: {
   turnoverRatePct: number | null;
   volExpansionRatio: number | null;
   closePositionInRange: number;
+  hasRealIntradayOhlc?: boolean;
   isLimitDown: boolean;
   isOneWordLimitDown: boolean;
   hadPriorActiveDay: boolean; // e.g., at least one day in 5d with pctChg >= 4% or high turnover
   sectorTurnoverRankPct: number; // 0..1 (1 = highest liquidity in sector)
 }): OversoldBounceCandidate | null {
-  // Fundamental & liquidity hard vetoes (A-S4 + modern registration-system anti-delisting redline)
-  if (params.stStatus !== 'NORMAL' || params.isOneWordLimitDown) return null;
+  // Fundamental, liquidity & sealed-limit-down hard vetoes (A-S4 + A-B8 + strict zero-fabrication multi-day gate)
+  // NEVER recommend a stock currently sealed at limit-down or lacking multi-day history for 5D drawdown!
+  if (params.stStatus !== 'NORMAL' || params.isOneWordLimitDown || params.isLimitDown) return null;
+  if (params.fiveDayPctChg === null) return null;
   if (params.fiveDayHigh <= 0 || params.close <= 0) return null;
 
   const drawdownFrom5dHighPct = round2(((params.close - params.fiveDayHigh) / params.fiveDayHigh) * 100);
@@ -1032,9 +1069,15 @@ export function evaluateOversoldBounceCandidate(params: {
   // Liquidity floor: must be genuinely popular (turnover >= 1.5亿 CNY)
   if (params.turnoverCny < 1.5e8) return null;
 
-  // A-B8: Heavy-volume limit-down or opening limit-down trap ("巨量跌停打开如泰山压顶，短期不碰")
+  const realOhlc = params.hasRealIntradayOhlc !== false;
+
+  // A-B8: Heavy-volume crash / near-limit-down trap ("巨量砸盘如泰山压顶，短期不碰")
+  const nearLimitDown =
+    params.board === 'SH_MAIN' || params.board === 'SZ_MAIN'
+      ? params.pctChg <= -8.5
+      : params.pctChg <= -16.0;
   const rejectedByHeavyLimitDown =
-    params.isLimitDown &&
+    nearLimitDown &&
     ((params.volExpansionRatio !== null && params.volExpansionRatio >= 1.6) ||
       (params.turnoverRatePct !== null && params.turnoverRatePct >= 14));
 
@@ -1049,8 +1092,8 @@ export function evaluateOversoldBounceCandidate(params: {
   const absDd = Math.abs(drawdownFrom5dHighPct);
   const targetDd = params.board === 'CHINEXT' || params.board === 'STAR' || params.board === 'BSE' ? 24 : 16;
   let drawdownDepthScore = Math.round(clamp((absDd / targetDd) * 26, 8, 26));
-  // Bonus if showing intraday stabilization / lower shadow (not closing dead at low on shrinking panic)
-  if (params.closePositionInRange >= 0.45 && !params.isLimitDown) {
+  // Bonus ONLY when real intraday OHLC shows stabilization / lower shadow
+  if (realOhlc && params.closePositionInRange >= 0.45 && !params.isLimitDown) {
     drawdownDepthScore = Math.min(30, drawdownDepthScore + 4);
   }
 
@@ -1073,10 +1116,10 @@ export function evaluateOversoldBounceCandidate(params: {
   }
 
   const chipStructureNote = rejectedByHeavyLimitDown
-    ? `触发 A-B8 警示：巨量跌停/开板换手承压（量比 ${params.volExpansionRatio ?? '--'}x，换手 ${params.turnoverRatePct?.toFixed(1) ?? '--'}%），上方套牢筹码如泰山压顶，短期规避`
-    : params.closePositionInRange >= 0.5
+    ? `触发 A-B8 警示：巨量重挫/近跌停承压（量比 ${params.volExpansionRatio ?? '--'}x，换手 ${params.turnoverRatePct?.toFixed(1) ?? '--'}%），上方套牢筹码如泰山压顶，短期规避`
+    : realOhlc && params.closePositionInRange >= 0.5
       ? `5日高点急撤 ${drawdownFrom5dHighPct.toFixed(1)}% 后出现日内承接（收盘位 ${Math.round(params.closePositionInRange * 100)}%），板块流动性居前`
-      : `5日高点急撤 ${drawdownFrom5dHighPct.toFixed(1)}%（缩量/急杀释放），待次日放量止跌阳线或分时企稳确认`;
+      : `5日高点急撤 ${drawdownFrom5dHighPct.toFixed(1)}%（急杀释放），待次日放量止跌阳线或分时企稳确认`;
 
   const modernRiskGuard =
     '现代风控：仅作 3–5 交易日短打反抽观察（A-B5），需先在「因子深研」核验无立案/业绩雷，严禁单票重仓硬扛。';
@@ -1111,7 +1154,7 @@ export interface MarketSectorStructureInput {
   snapshotId: string;
   tradeDate: string;
   recentTradeDates: string[];
-  dataScope: 'FULL_MARKET_TUSHARE' | 'LOCAL_CACHE_PARTIAL';
+  dataScope: 'FULL_MARKET_TUSHARE' | 'FULL_MARKET_EASTMONEY_PUBLIC' | 'LOCAL_CACHE_PARTIAL';
   indices: BroadIndexSnapshot[];
   marketDailyByDate: Record<string, MarketDailyRow[]>;
   dailyBasicMap: Record<string, MarketDailyBasicRow>;
@@ -1223,6 +1266,8 @@ export function computeMarketSectorStructure(
   let flatCount = 0;
   let limitUpCount = 0;
   let limitDownCount = 0;
+  let stLimitUpCount = 0;
+  let stLimitDownCount = 0;
   let brokenLimitUpCount = 0;
   let bigRiseCount = 0;
   let bigDropCount = 0;
@@ -1267,9 +1312,16 @@ export function computeMarketSectorStructure(
     else if (row.pctChg < -0.01) decliningCount += 1;
     else flatCount += 1;
 
-    if (!isNewIpo && limitState.isLimitUp) limitUpCount += 1;
-    if (!isNewIpo && limitState.isLimitDown) limitDownCount += 1;
-    if (!isNewIpo && limitState.isBrokenLimitUp) brokenLimitUpCount += 1;
+    const isSt = meta.stStatus !== 'NORMAL';
+    if (!isNewIpo && limitState.isLimitUp) {
+      if (isSt) stLimitUpCount += 1;
+      else limitUpCount += 1;
+    }
+    if (!isNewIpo && limitState.isLimitDown) {
+      if (isSt) stLimitDownCount += 1;
+      else limitDownCount += 1;
+    }
+    if (!isNewIpo && !isSt && limitState.isBrokenLimitUp) brokenLimitUpCount += 1;
     if (!isNewIpo && row.pctChg >= 5) bigRiseCount += 1;
     if (!isNewIpo && row.pctChg <= -5) bigDropCount += 1;
 
@@ -1315,6 +1367,8 @@ export function computeMarketSectorStructure(
       const prior = hist.slice(0, -1);
       const avgVol = prior.reduce((acc, b) => acc + b.volumeLots, 0) / Math.max(1, prior.length);
       if (avgVol > 0) volExpansionRatio = round2(row.volumeLots / avgVol);
+    } else if (basic?.volumeRatio !== null && basic?.volumeRatio !== undefined && basic.volumeRatio > 0) {
+      volExpansionRatio = round2(basic.volumeRatio);
     }
 
     const isOneWordLimitDown =
@@ -1363,6 +1417,7 @@ export function computeMarketSectorStructure(
   }
 
   const toMove = (e: EnrichedConstituent, direction: 'GAINER' | 'LOSER'): SectorConstituentMove => {
+    const hasRealIntradayOhlc = e.row.hasRealIntradayOhlc !== false;
     const classified =
       direction === 'GAINER'
         ? classifyStockRisingState({
@@ -1370,6 +1425,7 @@ export function computeMarketSectorStructure(
             threeDayPctChg: e.threeDayPctChg,
             volExpansionRatio: e.volExpansionRatio,
             closePositionInRange: e.limitState.closePositionInRange,
+            hasRealIntradayOhlc,
             consecutiveLimitUps: e.consecutiveLimitUps,
             isLimitUp: !e.isNewIpo && e.limitState.isLimitUp,
             isOneWordLimitUp: !e.isNewIpo && e.limitState.isOneWordLimitUp,
@@ -1381,6 +1437,7 @@ export function computeMarketSectorStructure(
             fiveDayPctChg: e.fiveDayPctChg,
             volExpansionRatio: e.volExpansionRatio,
             closePositionInRange: e.limitState.closePositionInRange,
+            hasRealIntradayOhlc,
             consecutiveLimitDowns: e.consecutiveLimitDowns,
             isLimitDown: !e.isNewIpo && e.limitState.isLimitDown,
             isOneWordLimitDown: e.isOneWordLimitDown,
@@ -1409,9 +1466,10 @@ export function computeMarketSectorStructure(
       ) {
         strategyRoleTag = '低位套利潜伏';
       }
-    } else if (isHeavyLimitDownTrap || e.isOneWordLimitDown) {
+    } else if (isHeavyLimitDownTrap || e.isOneWordLimitDown || (!e.isNewIpo && e.limitState.isLimitDown)) {
       strategyRoleTag = '巨量压顶规避';
     } else if (
+      e.fiveDayPctChg !== null &&
       e.drawdownFrom5dHighPct !== null &&
       e.drawdownFrom5dHighPct <= -8 &&
       e.turnoverCny >= 1.5e8 &&
@@ -1435,6 +1493,7 @@ export function computeMarketSectorStructure(
       turnoverRatePct: e.basic?.turnoverRatePct ?? null,
       volExpansionRatio: e.volExpansionRatio,
       closePositionInRange: round2(e.limitState.closePositionInRange),
+      hasRealIntradayOhlc,
       consecutiveLimitUps: e.consecutiveLimitUps,
       consecutiveLimitDowns: e.consecutiveLimitDowns,
       isLimitUp: !e.isNewIpo && e.limitState.isLimitUp,
@@ -1452,7 +1511,10 @@ export function computeMarketSectorStructure(
   const oversoldBounceCandidatesRaw: OversoldBounceCandidate[] = [];
 
   // Aggregate ALL valid sectors
-  const minSectorSize = input.dataScope === 'FULL_MARKET_TUSHARE' ? 3 : 1;
+  const minSectorSize =
+    input.dataScope === 'FULL_MARKET_TUSHARE' || input.dataScope === 'FULL_MARKET_EASTMONEY_PUBLIC'
+      ? 3
+      : 1;
   const allSectorsRaw: Omit<SectorStructureItem, 'rankByReturn'>[] = [];
 
   for (const [industry, members] of sectorMembers.entries()) {
@@ -1487,9 +1549,9 @@ export function computeMarketSectorStructure(
       else if (m.row.pctChg < -0.01) dec += 1;
       else flt += 1;
 
-      if (!m.isNewIpo && m.limitState.isLimitUp) lu += 1;
-      if (!m.isNewIpo && m.limitState.isLimitDown) ld += 1;
-      if (!m.isNewIpo && m.limitState.isBrokenLimitUp) broken += 1;
+      if (!m.isNewIpo && m.meta.stStatus === 'NORMAL' && m.limitState.isLimitUp) lu += 1;
+      if (!m.isNewIpo && m.meta.stStatus === 'NORMAL' && m.limitState.isLimitDown) ld += 1;
+      if (!m.isNewIpo && m.meta.stStatus === 'NORMAL' && m.limitState.isBrokenLimitUp) broken += 1;
       if (!m.isNewIpo && m.row.pctChg >= 5) bigRise += 1;
       if (!m.isNewIpo && m.row.pctChg <= -5) bigDrop += 1;
 
@@ -1656,6 +1718,7 @@ export function computeMarketSectorStructure(
         turnoverRatePct: m.basic?.turnoverRatePct ?? null,
         volExpansionRatio: m.volExpansionRatio,
         closePositionInRange: m.limitState.closePositionInRange,
+        hasRealIntradayOhlc: m.row.hasRealIntradayOhlc !== false,
         isLimitDown: m.limitState.isLimitDown,
         isOneWordLimitDown: m.isOneWordLimitDown,
         hadPriorActiveDay: m.hadPriorActiveDay,
@@ -1873,6 +1936,8 @@ export function computeMarketSectorStructure(
       advanceRatioPct,
       limitUpCount,
       limitDownCount,
+      stLimitUpCount,
+      stLimitDownCount,
       brokenLimitUpCount,
       bigRiseCount,
       bigDropCount,
@@ -1896,8 +1961,10 @@ export function computeMarketSectorStructure(
     oversoldBounceCandidates,
     coverageNote:
       input.dataScope === 'FULL_MARKET_TUSHARE'
-        ? `真实全市场覆盖：${universeCount} 只 A 股 · ${allSectors.length} 个行业板块（领涨 ${risingSectorCount} / 领跌 ${fallingSectorCount}）· 8 大宽基指数实时同步；策略模型已按 2026 多板宽与动态量能口径校准。`
-        : `本地缓存样本覆盖：${universeCount} 只标的 · ${allSectors.length} 个行业；点击「同步大盘与全板块」可拉取完整 5,500+ A 股全市场数据。`,
+        ? `真实全市场覆盖 (Tushare)：${universeCount} 只 A 股 · ${allSectors.length} 个行业板块（领涨 ${risingSectorCount} / 领跌 ${fallingSectorCount}）· 8 大宽基指数实时同步；策略模型已按 2026 多板宽与动态量能口径校准。`
+        : input.dataScope === 'FULL_MARKET_EASTMONEY_PUBLIC'
+          ? `真实全市场公开实测 (东财全A截面+涨跌停池)：${universeCount} 只 A 股 · ${allSectors.length} 个行业板块（领涨 ${risingSectorCount} / 领跌 ${fallingSectorCount}）· 8 大宽基指数与龙虎榜实时同步。`
+          : `本地缓存样本覆盖：${universeCount} 只标的 · ${allSectors.length} 个行业；点击「同步大盘与全板块」可拉取完整 5,200+ A 股全市场数据。`,
     syncedAt,
   };
 }

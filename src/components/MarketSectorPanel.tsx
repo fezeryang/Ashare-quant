@@ -5,6 +5,7 @@ import {
   CandlestickChart,
   Compass,
   FileSearch,
+  Flame,
   Layers,
   Loader2,
   RefreshCw,
@@ -13,21 +14,28 @@ import {
 } from 'lucide-react';
 import type {
   ForecastPipelineStep,
+  LlmProvidersRuntimeMeta,
+  LlmResilienceTelemetry,
   MarketSectorAiAnalysisRecord,
   MarketSectorStructureSnapshot,
   SectorRegimeCategory,
   SectorRegimeState,
   SectorStructureItem,
+  ThinkingEffort,
 } from '../domain/types';
 import { AdaptiveStrategyDashboard } from './market-structure/AdaptiveStrategyDashboard';
 import { BroadMarketIndexStrip } from './market-structure/BroadMarketIndexStrip';
+import { LeaderCyclePanel } from './market-structure/LeaderCyclePanel';
 import { MarketSectorAiWorkbench } from './market-structure/MarketSectorAiWorkbench';
 import { SectorConstituentVisual } from './market-structure/SectorConstituentVisual';
 import { SectorDetailDrawer } from './market-structure/SectorDetailDrawer';
 import { SectorVisualCharts } from './market-structure/SectorVisualCharts';
+import { AiDeliberationStatusBar } from './common/AiDeliberationStatusBar';
+import { StockRoleDeliberationBadge } from './common/AiDeliberationBadge';
 
 export type MarketSectorSubTab =
   | 'overview'
+  | 'leader-cycle'
   | 'sector-detail'
   | 'market-movers'
   | 'ai-diagnosis';
@@ -79,6 +87,7 @@ function parseSseChunks(
 export interface MarketSectorPanelProps {
   deepseekConfigured: boolean;
   deepseekModel: string;
+  llmProviders?: LlmProvidersRuntimeMeta | null;
   requestedSubTab?: MarketSectorSubTab | null;
   requestedSector?: string | null;
   requestNonce?: number;
@@ -89,6 +98,7 @@ export interface MarketSectorPanelProps {
 export const MarketSectorPanel: React.FC<MarketSectorPanelProps> = ({
   deepseekConfigured,
   deepseekModel,
+  llmProviders,
   requestedSubTab,
   requestedSector,
   requestNonce,
@@ -118,14 +128,23 @@ export const MarketSectorPanel: React.FC<MarketSectorPanelProps> = ({
   );
   const [focusSectorName, setFocusSectorName] = useState<string | null>(null);
   const [requestedModel, setRequestedModel] = useState('');
+  const [thinkingEffort, setThinkingEffort] = useState<ThinkingEffort>(
+    llmProviders?.defaultThinkingEffort ?? 'high',
+  );
   const [aiRunning, setAiRunning] = useState(false);
   const [aiRunningSector, setAiRunningSector] = useState<string | null>(null);
   const [liveSteps, setLiveSteps] = useState<ForecastPipelineStep[]>([]);
   const [liveElapsedMs, setLiveElapsedMs] = useState<number | null>(null);
   const [liveDetail, setLiveDetail] = useState<string | null>(null);
+  const [liveThinkingText, setLiveThinkingText] = useState<string>('');
+  const [liveThinkingChars, setLiveThinkingChars] = useState<number>(0);
+  const [liveContentChars, setLiveContentChars] = useState<number>(0);
+  const [liveThinkingPhase, setLiveThinkingPhase] = useState<'thinking' | 'content' | null>(null);
+  const [liveResilience, setLiveResilience] = useState<LlmResilienceTelemetry | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
   const [blockedSignals, setBlockedSignals] = useState<string[]>([]);
 
+  const aiAbortControllerRef = useRef<AbortController | null>(null);
   const lastHandledNonceRef = useRef<number>(0);
 
   const switchSubTab = useCallback((next: MarketSectorSubTab) => {
@@ -233,11 +252,20 @@ export const MarketSectorPanel: React.FC<MarketSectorPanelProps> = ({
     if (!snapshot) return [];
     const kw = searchTerm.trim().toLowerCase();
     const list = snapshot.allSectors.filter((sec) => {
-      if (categoryFilter !== 'ALL' && sec.regimeCategory !== categoryFilter) return false;
-      if (regimeFilter !== 'ALL' && sec.regimeState !== regimeFilter) return false;
+      const effectiveCategory = sec.aiDeliberation?.aiRegimeCategory ?? sec.regimeCategory;
+      const effectiveRegime = sec.aiDeliberation?.aiRegimeState ?? sec.regimeState;
+      if (categoryFilter !== 'ALL' && effectiveCategory !== categoryFilter) return false;
+      if (
+        regimeFilter !== 'ALL' &&
+        effectiveRegime !== regimeFilter &&
+        sec.regimeState !== regimeFilter
+      )
+        return false;
       if (kw) {
         const hitName = sec.industry.toLowerCase().includes(kw);
-        const hitState = sec.regimeState.toLowerCase().includes(kw);
+        const hitState =
+          sec.regimeState.toLowerCase().includes(kw) ||
+          effectiveRegime.toLowerCase().includes(kw);
         const hitStock =
           sec.topGainers.some(
             (g) => g.name.toLowerCase().includes(kw) || g.symbol.toLowerCase().includes(kw),
@@ -293,6 +321,11 @@ export const MarketSectorPanel: React.FC<MarketSectorPanelProps> = ({
     );
   }, [selectedSector, analyses]);
 
+  const handleCancelAiAnalysis = useCallback(() => {
+    aiAbortControllerRef.current?.abort();
+    aiAbortControllerRef.current = null;
+  }, []);
+
   const handleRunAiAnalysis = async (
     overrideQuestion?: string,
     overrideFocusSector?: string | null,
@@ -301,12 +334,21 @@ export const MarketSectorPanel: React.FC<MarketSectorPanelProps> = ({
     const focus = overrideFocusSector !== undefined ? overrideFocusSector : focusSectorName;
     if (!q) return;
 
+    aiAbortControllerRef.current?.abort();
+    const abortController = new AbortController();
+    aiAbortControllerRef.current = abortController;
+
     setAiRunning(true);
     setAiRunningSector(focus ?? null);
     setAiError(null);
     setBlockedSignals([]);
     setLiveElapsedMs(0);
-    setLiveDetail('正在建立 DeepSeek 实时推演流...');
+    setLiveThinkingText('');
+    setLiveThinkingChars(0);
+    setLiveContentChars(0);
+    setLiveThinkingPhase('thinking');
+    setLiveResilience(null);
+    setLiveDetail('正在建立 AI 实时推演流（请求队列 · 超时熔断重试 · 流式思维链已开启）...');
     setLiveSteps([
       {
         stepId: 'guard',
@@ -323,10 +365,12 @@ export const MarketSectorPanel: React.FC<MarketSectorPanelProps> = ({
       const res = await fetch('/api/market-structure/ai-analyze-stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: abortController.signal,
         body: JSON.stringify({
           question: q,
           focusSector: focus,
           requestedModel: requestedModel || null,
+          thinkingEffort,
         }),
       });
 
@@ -338,7 +382,7 @@ export const MarketSectorPanel: React.FC<MarketSectorPanelProps> = ({
         if (errPayload.blockedInjectionSignals?.length) {
           setBlockedSignals(errPayload.blockedInjectionSignals);
         }
-        throw new Error(errPayload.error || `DeepSeek 请求失败 (HTTP ${res.status})`);
+        throw new Error(errPayload.error || `AI 请求失败 (HTTP ${res.status})`);
       }
 
       const reader = res.body?.getReader();
@@ -366,6 +410,23 @@ export const MarketSectorPanel: React.FC<MarketSectorPanelProps> = ({
               if (typeof parsed.detail === 'string') {
                 setLiveDetail(parsed.detail);
               }
+              if (typeof parsed.thinkingText === 'string' && parsed.thinkingText) {
+                setLiveThinkingText(parsed.thinkingText);
+              } else if (typeof parsed.thinkingDelta === 'string' && parsed.thinkingDelta) {
+                setLiveThinkingText((prev) => (prev + parsed.thinkingDelta).slice(-14000));
+              }
+              if (typeof parsed.thinkingChars === 'number') {
+                setLiveThinkingChars(parsed.thinkingChars);
+              }
+              if (typeof parsed.contentChars === 'number') {
+                setLiveContentChars(parsed.contentChars);
+              }
+              if (parsed.phase === 'thinking' || parsed.phase === 'content') {
+                setLiveThinkingPhase(parsed.phase);
+              }
+              if (parsed.resilience && typeof parsed.resilience === 'object') {
+                setLiveResilience(parsed.resilience as LlmResilienceTelemetry);
+              }
             } else if (eventName === 'complete' && parsed.analysis) {
               const record = parsed.analysis as MarketSectorAiAnalysisRecord;
               setActiveAnalysis(record);
@@ -375,7 +436,7 @@ export const MarketSectorPanel: React.FC<MarketSectorPanelProps> = ({
                 ...prev.filter((item) => item.analysisId !== record.analysisId),
               ]);
             } else if (eventName === 'error') {
-              streamErr = typeof parsed.error === 'string' ? parsed.error : 'DeepSeek 推演失败';
+              streamErr = typeof parsed.error === 'string' ? parsed.error : 'AI 推演失败';
               if (Array.isArray(parsed.blockedInjectionSignals)) {
                 setBlockedSignals(parsed.blockedInjectionSignals as string[]);
               }
@@ -390,8 +451,15 @@ export const MarketSectorPanel: React.FC<MarketSectorPanelProps> = ({
         setAiError(streamErr);
       }
     } catch (err) {
-      setAiError(err instanceof Error ? err.message : 'DeepSeek 研判调用失败');
+      if (err instanceof Error && err.name === 'AbortError') {
+        setAiError('已手动中止当前大盘与板块 AI 流式研判请求');
+      } else {
+        setAiError(err instanceof Error ? err.message : 'AI 研判调用失败');
+      }
     } finally {
+      if (aiAbortControllerRef.current === abortController) {
+        aiAbortControllerRef.current = null;
+      }
       setAiRunning(false);
       setAiRunningSector(null);
     }
@@ -399,11 +467,11 @@ export const MarketSectorPanel: React.FC<MarketSectorPanelProps> = ({
 
   // Inline DeepSeek Sector Diagnosis directly from SectorDetailDrawer (stays in drawer so user sees live progress right next to the charts!)
   const handleTriggerInlineSectorAi = (sector: SectorStructureItem) => {
-    const prompt = `请深度诊断「${sector.industry}」（当前状态：${sector.regimeState}，当日均涨 ${formatSignedPct(
+    const prompt = `请深度可视化诊断「${sector.industry}」（量价初筛：${sector.regimeState}，当日均涨 ${formatSignedPct(
       sector.avgPctChg,
     )}，上涨率 ${sector.advancingPct.toFixed(1)}%，加权-等权差 ${formatSignedPct(
       sector.weightVsEqualSpreadPct,
-    )}）：拆解板块内领涨股与领跌股量价分化成因、资金承接真伪、潜在接盘/接飞刀陷阱及次日观察触发与止损失效边界。`;
+    )}）：结合全市场 109 行业分位、板块内 8 只领涨股与 8 只领跌股量价微观结构及 7×24 快讯，输出五维量化评估评分、关键成分股胜率×风险博弈象限、资金轮动流向、次日 3 情景条件推演及反方排雷矩阵。`;
     setFocusSectorName(sector.industry);
     setQuestion(prompt);
     void handleRunAiAnalysis(prompt, sector.industry);
@@ -466,6 +534,12 @@ export const MarketSectorPanel: React.FC<MarketSectorPanelProps> = ({
       icon: Compass,
     },
     {
+      id: 'leader-cycle',
+      label: '龙头周期与新旧切换',
+      badge: '6维',
+      icon: Flame,
+    },
+    {
       id: 'sector-detail',
       label: '板块深拆与个股图谱',
       badge: selectedSector ? selectedSector.industry : snapshot ? `${snapshot.sectorCount}行业` : undefined,
@@ -481,13 +555,13 @@ export const MarketSectorPanel: React.FC<MarketSectorPanelProps> = ({
     },
     {
       id: 'ai-diagnosis',
-      label: 'DeepSeek AI 深度诊断',
+      label: 'AI 深度诊断',
       badge: analyses.length > 0 ? `${analyses.length}条` : undefined,
       icon: Sparkles,
     },
   ];
 
-  if (loading && !snapshot) {
+  if (loading && !snapshot && subTab !== 'leader-cycle') {
     return (
       <div className="flex min-h-[360px] items-center justify-center rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
@@ -518,14 +592,17 @@ export const MarketSectorPanel: React.FC<MarketSectorPanelProps> = ({
               <span>
                 <span
                   className={
-                    snapshot?.dataScope === 'FULL_MARKET_TUSHARE'
+                    snapshot?.dataScope === 'FULL_MARKET_TUSHARE' ||
+                    snapshot?.dataScope === 'FULL_MARKET_EASTMONEY_PUBLIC'
                       ? 'font-medium text-emerald-700 dark:text-emerald-400'
                       : 'font-medium text-amber-700 dark:text-amber-400'
                   }
                 >
                   {snapshot?.dataScope === 'FULL_MARKET_TUSHARE'
                     ? `全市场实盘 (${snapshot.marketBreadth.universeCount}只 / ${snapshot.sectorCount}行业)`
-                    : `本地缓存样本 (${snapshot?.marketBreadth.universeCount ?? 0}只)`}
+                    : snapshot?.dataScope === 'FULL_MARKET_EASTMONEY_PUBLIC'
+                      ? `全市场公开实测 (${snapshot.marketBreadth.universeCount}只 / ${snapshot.sectorCount}行业)`
+                      : `本地缓存样本 (${snapshot?.marketBreadth.universeCount ?? 0}只)`}
                 </span>
               </span>
               {snapshot?.syncedAt && (
@@ -607,8 +684,27 @@ export const MarketSectorPanel: React.FC<MarketSectorPanelProps> = ({
         </div>
       )}
 
-      {snapshot && (
+      {/* SUB-TAB: Leader Cycle State & Old-to-New Leader Transition (Independent Snapshot) */}
+      {subTab === 'leader-cycle' && (
+        <LeaderCyclePanel
+          deepseekConfigured={deepseekConfigured}
+          llmProviders={llmProviders}
+          onNavigateToTerminal={onNavigateToTerminal}
+          onNavigateToIntelligence={(sym) => onNavigateToIntelligence(sym, 'factor-qa')}
+        />
+      )}
+
+      {snapshot && subTab !== 'leader-cycle' && (
         <>
+          <AiDeliberationStatusBar
+            scope="MARKET_SECTOR_TAXONOMY"
+            job={snapshot.aiDeliberationJob}
+            coverage={snapshot.aiDeliberatedCoverage}
+            deepseekConfigured={deepseekConfigured}
+            llmProviders={llmProviders}
+            syncKey={snapshot.snapshotId}
+            onCompleted={() => void loadSnapshot()}
+          />
           {/* SUB-TAB 1: Broad Market Indices + Dual-Feedback Adaptive Strategy + Rotation Quadrant + 12-State Distribution */}
           {subTab === 'overview' && (
             <div className="space-y-4">
@@ -618,7 +714,9 @@ export const MarketSectorPanel: React.FC<MarketSectorPanelProps> = ({
               />
               <AdaptiveStrategyDashboard
                 snapshot={snapshot}
+                latestAiAnalysis={analyses[0] ?? null}
                 onSelectSector={handleJumpToSectorDetail}
+                onOpenAiDiagnosis={() => switchSubTab('ai-diagnosis')}
               />
               <SectorVisualCharts
                 snapshot={snapshot}
@@ -733,10 +831,14 @@ export const MarketSectorPanel: React.FC<MarketSectorPanelProps> = ({
                             : sec.avgPctChg < 0
                               ? 'text-emerald-600 dark:text-emerald-400'
                               : 'text-slate-500';
+                        const verdict = sec.aiDeliberation ?? null;
+                        const effectiveCategory = verdict?.aiRegimeCategory ?? sec.regimeCategory;
+                        const effectiveState = verdict?.aiRegimeState ?? sec.regimeState;
+                        const effectiveTier = verdict?.aiTierLevel ?? sec.tierLevel;
                         const stateTone =
-                          sec.regimeCategory === 'LEADING_RISE'
+                          effectiveCategory === 'LEADING_RISE'
                             ? 'text-rose-700 dark:text-rose-400'
-                            : sec.regimeCategory === 'LEADING_FALL'
+                            : effectiveCategory === 'LEADING_FALL'
                               ? 'text-emerald-700 dark:text-emerald-400'
                               : 'text-slate-500 dark:text-slate-400';
 
@@ -751,29 +853,42 @@ export const MarketSectorPanel: React.FC<MarketSectorPanelProps> = ({
                             }`}
                           >
                             <td className="px-2.5 py-2">
-                              <div className="font-semibold text-slate-900 dark:text-slate-100">
-                                {sec.industry}
-                                <span className="ml-1 font-mono text-[10px] font-normal text-slate-400">
+                              <div className="flex flex-wrap items-baseline gap-1 font-semibold text-slate-900 dark:text-slate-100">
+                                <span>{sec.industry}</span>
+                                <span className="font-mono text-[10px] font-normal text-slate-400">
                                   ({sec.stockCount})
                                 </span>
-                                {sec.tierLevel && sec.tierLevel !== '非主流' && (
+                                {effectiveTier && effectiveTier !== '非主流' && (
                                   <span
-                                    className={`ml-1.5 text-[10px] font-semibold ${
-                                      sec.tierLevel === '主流'
+                                    className={`text-[10px] font-semibold ${
+                                      effectiveTier === '主流'
                                         ? 'text-rose-600 dark:text-rose-400'
-                                        : sec.tierLevel === '次主流'
+                                        : effectiveTier === '次主流'
                                           ? 'text-amber-600 dark:text-amber-400'
-                                          : sec.tierLevel === '退潮观察'
+                                          : effectiveTier === '退潮观察'
                                             ? 'text-emerald-600 dark:text-emerald-400'
                                             : 'text-sky-600 dark:text-sky-400'
                                     }`}
                                   >
-                                    {sec.tierLevel}
+                                    {verdict ? `AI·${effectiveTier}` : `初筛:${effectiveTier}`}
+                                  </span>
+                                )}
+                                {verdict?.overrodeQuantPreScreen && (
+                                  <span className="rounded bg-amber-500/15 px-1 text-[9px] font-bold text-amber-700 dark:text-amber-300">
+                                    纠偏
                                   </span>
                                 )}
                               </div>
                               <div className={`mt-0.5 text-[10px] font-medium ${stateTone}`}>
-                                {sec.regimeState} · 涨率 {sec.advancingPct.toFixed(0)}%
+                                {verdict ? (
+                                  <span>
+                                    AI·{effectiveState} · 涨率 {sec.advancingPct.toFixed(0)}%
+                                  </span>
+                                ) : (
+                                  <span className="opacity-80">
+                                    初筛：{effectiveState} · 涨率 {sec.advancingPct.toFixed(0)}%
+                                  </span>
+                                )}
                               </div>
                             </td>
                             <td className={`px-2 py-2 text-right font-mono font-semibold tabular-nums ${pctTone}`}>
@@ -801,6 +916,7 @@ export const MarketSectorPanel: React.FC<MarketSectorPanelProps> = ({
               <div className="xl:col-span-8">
                 <SectorDetailDrawer
                   sector={selectedSector}
+                  allSectors={snapshot.allSectors}
                   sectorAnalysis={selectedSectorAnalysis}
                   aiRunningForThisSector={
                     aiRunning && aiRunningSector === selectedSector?.industry
@@ -809,8 +925,16 @@ export const MarketSectorPanel: React.FC<MarketSectorPanelProps> = ({
                   liveSteps={liveSteps}
                   liveElapsedMs={liveElapsedMs}
                   liveDetail={liveDetail}
+                  liveThinkingText={liveThinkingText}
+                  liveThinkingChars={liveThinkingChars}
+                  liveContentChars={liveContentChars}
+                  liveThinkingPhase={liveThinkingPhase}
+                  liveResilience={liveResilience}
+                  thinkingEffort={thinkingEffort}
+                  onCancelAi={handleCancelAiAnalysis}
                   onNavigateToTerminal={onNavigateToTerminal}
                   onNavigateToIntelligence={onNavigateToIntelligence}
+                  onSelectSectorByName={handleJumpToSectorDetail}
                   onTriggerInlineSectorAi={handleTriggerInlineSectorAi}
                   onOpenFullAiTab={(analysis) => {
                     if (analysis) setActiveAnalysis(analysis);
@@ -1045,10 +1169,12 @@ export const MarketSectorPanel: React.FC<MarketSectorPanelProps> = ({
                                   {st.industry}
                                 </button>
                               </div>
-                              <div className="flex items-center gap-2">
-                                <span className="text-[11px] font-medium text-rose-700 dark:text-rose-400">
-                                  {st.stateTag}
-                                </span>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <StockRoleDeliberationBadge
+                                  verdict={st.aiRoleVerdict}
+                                  quantPreScreenRole={st.strategyRoleTag ?? st.stateTag}
+                                  compact
+                                />
                                 <span className="font-mono font-semibold text-rose-600 tabular-nums dark:text-rose-400">
                                   {formatSignedPct(st.pctChg)}
                                 </span>
@@ -1124,10 +1250,12 @@ export const MarketSectorPanel: React.FC<MarketSectorPanelProps> = ({
                                   {st.industry}
                                 </button>
                               </div>
-                              <div className="flex items-center gap-2">
-                                <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
-                                  {st.stateTag}
-                                </span>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <StockRoleDeliberationBadge
+                                  verdict={st.aiRoleVerdict}
+                                  quantPreScreenRole={st.strategyRoleTag ?? st.stateTag}
+                                  compact
+                                />
                                 <span className="font-mono font-semibold text-emerald-600 tabular-nums dark:text-emerald-400">
                                   {formatSignedPct(st.pctChg)}
                                 </span>
@@ -1172,7 +1300,7 @@ export const MarketSectorPanel: React.FC<MarketSectorPanelProps> = ({
             </section>
           )}
 
-          {/* SUB-TAB 4: DeepSeek Market & Sector Regime AI Workbench */}
+          {/* SUB-TAB 4: Multi-Provider Market & Sector Regime AI Workbench */}
           {subTab === 'ai-diagnosis' && (
             <MarketSectorAiWorkbench
               selectedSector={selectedSector}
@@ -1185,16 +1313,26 @@ export const MarketSectorPanel: React.FC<MarketSectorPanelProps> = ({
               onClearFocusSector={() => setFocusSectorName(null)}
               requestedModel={requestedModel}
               onRequestedModelChange={setRequestedModel}
+              thinkingEffort={thinkingEffort}
+              onThinkingEffortChange={setThinkingEffort}
+              llmProviders={llmProviders}
               running={aiRunning}
               liveSteps={liveSteps}
               liveElapsedMs={liveElapsedMs}
               liveDetail={liveDetail}
+              liveThinkingText={liveThinkingText}
+              liveThinkingChars={liveThinkingChars}
+              liveContentChars={liveContentChars}
+              liveThinkingPhase={liveThinkingPhase}
+              liveResilience={liveResilience}
+              onCancelAnalysis={handleCancelAiAnalysis}
               error={aiError}
               blockedSignals={blockedSignals}
               deepseekConfigured={deepseekConfigured}
               deepseekDefaultModel={deepseekModel}
               onRunAnalysis={handleRunAiAnalysis}
               onNavigateToTerminal={onNavigateToTerminal}
+              onNavigateToIntelligence={onNavigateToIntelligence}
               onSelectSectorByName={handleJumpToSectorDetail}
             />
           )}

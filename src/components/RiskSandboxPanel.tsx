@@ -69,13 +69,21 @@ function fmtCny(val: number | null | undefined): string {
   return `¥${val.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
-export const RiskSandboxPanel: React.FC = () => {
+interface RiskSandboxPanelProps {
+  requestedSymbol?: string;
+  onSymbolChange?: (symbol: string) => void;
+}
+
+export const RiskSandboxPanel: React.FC<RiskSandboxPanelProps> = ({
+  requestedSymbol,
+  onSymbolChange,
+}) => {
   const [subTab, setSubTab] = useState<RiskSubTab>('compliance');
 
   // Tab 1: Real Pre-Trade Compliance Check against real portfolio & real quotes
   const [portfolios, setPortfolios] = useState<PortfolioRecord[]>([]);
   const [portfolioId, setPortfolioId] = useState('p-readonly-main');
-  const [symbol, setSymbol] = useState('600519.SH');
+  const [symbol, setSymbol] = useState(requestedSymbol || '600519.SH');
   const [side, setSide] = useState<OrderSide>('BUY');
   const [limitPrice, setLimitPrice] = useState('');
   const [quantity, setQuantity] = useState('100');
@@ -153,6 +161,14 @@ export const RiskSandboxPanel: React.FC = () => {
     void runRealRiskCheck(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (requestedSymbol && requestedSymbol !== symbol) {
+      setSymbol(requestedSymbol);
+      setLimitPrice('');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestedSymbol]);
 
   const handleToggleKillSwitch = async (nextActive: boolean) => {
     setTogglingKill(true);
@@ -276,6 +292,7 @@ export const RiskSandboxPanel: React.FC = () => {
                     onSelectSymbol={(sym) => {
                       setSymbol(sym);
                       setLimitPrice('');
+                      onSymbolChange?.(sym);
                     }}
                   />
                 </div>

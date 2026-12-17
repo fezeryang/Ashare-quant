@@ -41,15 +41,20 @@ import {
   runBuiltInInjectionAuditSuite,
 } from './src/core/harnessGuard.ts';
 import {
+  bootstrapLlmModelCatalogs,
   cancelResearchRun,
   getDeepSeekRuntimeConfig,
   getEffectiveHarnessSkills,
+  getLlmProvidersRuntimeMeta,
+  getServerLlmResilienceOverview,
   pauseResearchRun,
+  probeLlmProviderConnection,
   promoteRunToOpportunityThesis,
   resumeResearchRun,
   reviewResearchRun,
   startResearchRun,
 } from './src/server/aiHarnessService.ts';
+import type { ThinkingEffort } from './src/domain/types.ts';
 import {
   attachHoldingsMatch,
   ingestCninfoAnnouncementPdf,
@@ -73,6 +78,16 @@ import {
   runDeepSeekMarketSectorAnalysis,
   syncMarketSectorStructure,
 } from './src/server/marketSectorService.ts';
+import {
+  ensureSnapshotAndEnqueueDeliberationJob,
+  getAiDeliberationStatusSummary,
+  parseDeliberationScope,
+} from './src/server/aiDeliberationService.ts';
+import {
+  getLeaderCycleView,
+  runLeaderCycleAiAnalysis,
+  syncLeaderCycleSnapshot,
+} from './src/server/leaderCycleService.ts';
 import { FACTOR_CATALOG } from './src/core/quantEngine.ts';
 import {
   DEFAULT_QUANT_UNIVERSE,
@@ -88,6 +103,10 @@ import {
   promoteStockForecastToThesis,
   runDeepSeekStockForecast,
 } from './src/server/stockPredictiveService.ts';
+import {
+  getStockIntelDossier,
+  syncStockIntelDossier,
+} from './src/server/intelCollectorService.ts';
 import {
   generateAndSaveTradePlan,
   getPortfolioGovernanceSnapshot,
@@ -458,6 +477,7 @@ async function startServer() {
   app.get('/api/system/status', (_req, res) => {
     const marketSession = getStoreSessionState();
     const ds = getDeepSeekRuntimeConfig();
+    const llmProviders = getLlmProvidersRuntimeMeta();
     const tushareStatus = getTushareRuntimeStatus();
     const killSwitch = store.getKillSwitchState();
     const overviewMetrics = store.getOverviewMetrics();
@@ -500,6 +520,7 @@ async function startServer() {
       storageStatus: 'SQLite WAL (data/investment_os.db)',
       deepseekConfigured: ds.configured,
       deepseekModel: ds.model,
+      llmProviders,
       tushareConfigured: tushareStatus.configured,
       tushareStatus,
       killSwitch,
@@ -513,6 +534,33 @@ async function startServer() {
       },
       serverTimeIso: new Date().toISOString(),
     });
+  });
+
+  app.post('/api/system/llm-probe', async (req, res) => {
+    const body = (req.body || {}) as {
+      provider?: 'DEEPSEEK' | 'MINIMAX';
+      model?: string | null;
+      thinkingEffort?: ThinkingEffort | null;
+    };
+    const provider =
+      body.provider === 'DEEPSEEK' || body.provider === 'MINIMAX'
+        ? body.provider
+        : undefined;
+    try {
+      const result = await probeLlmProviderConnection({
+        provider,
+        model: typeof body.model === 'string' ? body.model : null,
+        thinkingEffort: body.thinkingEffort ?? 'low',
+      });
+      res.json({
+        probe: result,
+        llmProviders: getLlmProvidersRuntimeMeta(),
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : '模型连通性验证失败',
+      });
+    }
   });
 
   app.get('/api/market/probe', async (req, res) => {
@@ -660,6 +708,29 @@ async function startServer() {
       rawAdj as AdjustmentType,
     );
     res.json(bundle);
+  });
+
+  app.get('/api/terminal/bars', (req, res) => {
+    const rawSymbol = typeof req.query.symbol === 'string' ? req.query.symbol : '600519.SH';
+    const rawTf = typeof req.query.timeframe === 'string' ? req.query.timeframe : 'day';
+    const rawAdj = typeof req.query.adjustment === 'string' ? req.query.adjustment : 'QFQ';
+    if (rawTf !== 'day' && rawTf !== 'week' && rawTf !== 'month') {
+      res.status(400).json({ error: 'timeframe 仅支持 day / week / month' });
+      return;
+    }
+    if (rawAdj !== 'QFQ' && rawAdj !== 'NONE') {
+      res.status(400).json({ error: 'adjustment 仅支持 QFQ / NONE' });
+      return;
+    }
+    let normalized = rawSymbol;
+    try {
+      normalized = normalizeAShareSymbolInput(rawSymbol);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '无效证券代码' });
+      return;
+    }
+    const bars = store.getDailyBars(normalized, rawTf as Timeframe, rawAdj as AdjustmentType);
+    res.json({ symbol: normalized, timeframe: rawTf, adjustment: rawAdj, bars });
   });
 
   app.get('/api/terminal/quality', (_req, res) => {
@@ -1023,12 +1094,14 @@ async function startServer() {
 
   app.get('/api/intelligence/harness/meta', (_req, res) => {
     const ds = getDeepSeekRuntimeConfig();
+    const llmProviders = getLlmProvidersRuntimeMeta();
     res.json({
       skills: getEffectiveHarnessSkills(store),
       tools: HARNESS_READONLY_TOOLS,
-      deepseekConfigured: ds.configured,
+      deepseekConfigured: llmProviders.anyConfigured,
       deepseekModel: ds.model,
-      availableModels: ds.availableModels,
+      availableModels: llmProviders.availableModels,
+      llmProviders,
     });
   });
 
@@ -1063,6 +1136,7 @@ async function startServer() {
       focusPrompt?: string;
       pauseAfterStep?: number;
       requestedModel?: string | null;
+      thinkingEffort?: ThinkingEffort | null;
       maxToolTurns?: number;
     };
     if (!body.skillId || !body.symbol) {
@@ -1077,6 +1151,7 @@ async function startServer() {
         focusPrompt: body.focusPrompt ?? '',
         pauseAfterStep: typeof body.pauseAfterStep === 'number' ? body.pauseAfterStep : undefined,
         requestedModel: typeof body.requestedModel === 'string' ? body.requestedModel : null,
+        thinkingEffort: typeof body.thinkingEffort === 'string' ? (body.thinkingEffort as ThinkingEffort) : null,
         maxToolTurns: typeof body.maxToolTurns === 'number' ? body.maxToolTurns : undefined,
       });
       res.status(201).json({
@@ -1206,6 +1281,7 @@ async function startServer() {
       question?: string;
       mode?: 'QA' | 'DEEP_REPORT';
       requestedModel?: string | null;
+      thinkingEffort?: ThinkingEffort | null;
       announcementId?: string | null;
     };
     if (typeof body.symbol !== 'string' || !body.symbol.trim()) {
@@ -1222,6 +1298,7 @@ async function startServer() {
         question: body.question.trim(),
         mode: body.mode === 'DEEP_REPORT' ? 'DEEP_REPORT' : 'QA',
         requestedModel: typeof body.requestedModel === 'string' ? body.requestedModel : null,
+        thinkingEffort: typeof body.thinkingEffort === 'string' ? (body.thinkingEffort as ThinkingEffort) : null,
         announcementId: typeof body.announcementId === 'string' ? body.announcementId : null,
       });
       res.status(201).json({ message });
@@ -1233,7 +1310,7 @@ async function startServer() {
         });
         return;
       }
-      res.status(400).json({ error: err instanceof Error ? err.message : 'DeepSeek 智能问答执行失败' });
+      res.status(400).json({ error: err instanceof Error ? err.message : 'AI 智能问答执行失败' });
     }
   });
 
@@ -1297,6 +1374,7 @@ async function startServer() {
       symbol?: string;
       focusQuestion?: string;
       requestedModel?: string | null;
+      thinkingEffort?: ThinkingEffort | null;
     };
     const focusSymbol = typeof body.symbol === 'string' && body.symbol.trim() ? body.symbol.trim() : '600519.SH';
     const focusQuestion = typeof body.focusQuestion === 'string' ? body.focusQuestion.trim() : '';
@@ -1309,6 +1387,7 @@ async function startServer() {
         focusSymbol,
         focusQuestion,
         requestedModel: typeof body.requestedModel === 'string' ? body.requestedModel : null,
+        thinkingEffort: typeof body.thinkingEffort === 'string' ? (body.thinkingEffort as ThinkingEffort) : null,
       });
       res.status(201).json({ forecast });
     } catch (err) {
@@ -1319,7 +1398,7 @@ async function startServer() {
         });
         return;
       }
-      res.status(400).json({ error: err instanceof Error ? err.message : 'DeepSeek 短线预判执行失败' });
+      res.status(400).json({ error: err instanceof Error ? err.message : 'AI 短线预判执行失败' });
     }
   });
 
@@ -1328,6 +1407,7 @@ async function startServer() {
       symbol?: string;
       focusQuestion?: string;
       requestedModel?: string | null;
+      thinkingEffort?: ThinkingEffort | null;
     };
     const focusSymbol = typeof body.symbol === 'string' && body.symbol.trim() ? body.symbol.trim() : '600519.SH';
     const focusQuestion = typeof body.focusQuestion === 'string' ? body.focusQuestion.trim() : '';
@@ -1354,6 +1434,7 @@ async function startServer() {
           focusSymbol,
           focusQuestion,
           requestedModel: typeof body.requestedModel === 'string' ? body.requestedModel : null,
+          thinkingEffort: typeof body.thinkingEffort === 'string' ? (body.thinkingEffort as ThinkingEffort) : null,
         },
         {
           onProgress: (ev) => sendEvent('progress', ev),
@@ -1369,7 +1450,7 @@ async function startServer() {
         });
       } else {
         sendEvent('error', {
-          error: err instanceof Error ? err.message : 'DeepSeek 短线预判执行失败',
+          error: err instanceof Error ? err.message : 'AI 短线预判执行失败',
         });
       }
       res.end();
@@ -1387,6 +1468,50 @@ async function startServer() {
       res.status(201).json(result);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : '沉淀短线先手研究假设失败' });
+    }
+  });
+
+  // ==========================================================================
+  // 8-Channel Individual Stock Real Intelligence Dossier & Buy-Side Cross-Check
+  // ==========================================================================
+
+  app.get('/api/intelligence/stock-dossier', async (req, res) => {
+    const rawSymbol =
+      typeof req.query.symbol === 'string' && req.query.symbol.trim()
+        ? req.query.symbol.trim()
+        : '600519.SH';
+    const autoSync = req.query.autoSync === '1' || req.query.autoSync === 'true';
+    try {
+      const symbol = parseAShareSymbol(normalizeAShareSymbolInput(rawSymbol)).symbol;
+      const diagnosis = await getStockFullDiagnosis(store, symbol, { autoSyncIfMissing: false });
+      const dossier = await getStockIntelDossier(store, symbol, {
+        diagnosis,
+        autoSyncIfMissing: autoSync,
+      });
+      res.json({ symbol, dossier });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : '读取个股 8 源情报档案失败',
+      });
+    }
+  });
+
+  app.post('/api/intelligence/stock-dossier/sync', async (req, res) => {
+    const body = (req.body || {}) as { symbol?: string };
+    const rawSymbol = typeof body.symbol === 'string' && body.symbol.trim() ? body.symbol.trim() : '';
+    if (!rawSymbol) {
+      res.status(400).json({ error: '请提供有效 A 股代码 symbol' });
+      return;
+    }
+    try {
+      const symbol = parseAShareSymbol(normalizeAShareSymbolInput(rawSymbol)).symbol;
+      const diagnosis = await getStockFullDiagnosis(store, symbol, { autoSyncIfMissing: true });
+      const dossier = await syncStockIntelDossier(store, symbol, { diagnosis });
+      res.json({ symbol, dossier, diagnosis });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : '采集个股 8 源情报档案失败',
+      });
     }
   });
 
@@ -1420,6 +1545,7 @@ async function startServer() {
       horizon?: string;
       question?: string;
       requestedModel?: string | null;
+      thinkingEffort?: ThinkingEffort | null;
     };
     const rawSymbol = typeof body.symbol === 'string' && body.symbol.trim() ? body.symbol.trim() : '';
     if (!rawSymbol) {
@@ -1446,6 +1572,7 @@ async function startServer() {
           horizon: typeof body.horizon === 'string' ? body.horizon : 'SHORT_1_5D',
           question: typeof body.question === 'string' ? body.question : '',
           requestedModel: typeof body.requestedModel === 'string' ? body.requestedModel : null,
+          thinkingEffort: typeof body.thinkingEffort === 'string' ? (body.thinkingEffort as ThinkingEffort) : null,
         },
         {
           onProgress: (ev) => sendEvent('progress', ev),
@@ -1461,7 +1588,7 @@ async function startServer() {
         });
       } else {
         sendEvent('error', {
-          error: err instanceof Error ? err.message : 'DeepSeek 个股 360° 前瞻推演失败',
+          error: err instanceof Error ? err.message : 'AI 个股 360° 前瞻推演失败',
         });
       }
       res.end();
@@ -1519,10 +1646,11 @@ async function startServer() {
       question?: string;
       focusSector?: string | null;
       requestedModel?: string | null;
+      thinkingEffort?: ThinkingEffort | null;
     };
     const question = typeof body.question === 'string' ? body.question.trim() : '';
     if (!question) {
-      res.status(400).json({ error: '请输入大盘与板块 DeepSeek 分析指令' });
+      res.status(400).json({ error: '请输入大盘与板块 AI 分析指令' });
       return;
     }
     try {
@@ -1530,6 +1658,7 @@ async function startServer() {
         question,
         focusSector: typeof body.focusSector === 'string' ? body.focusSector : null,
         requestedModel: typeof body.requestedModel === 'string' ? body.requestedModel : null,
+        thinkingEffort: typeof body.thinkingEffort === 'string' ? (body.thinkingEffort as ThinkingEffort) : null,
       });
       res.status(201).json({ analysis });
     } catch (err) {
@@ -1541,8 +1670,108 @@ async function startServer() {
         return;
       }
       res.status(400).json({
-        error: err instanceof Error ? err.message : 'DeepSeek 大盘与板块结构分析执行失败',
+        error: err instanceof Error ? err.message : 'AI 大盘与板块结构分析执行失败',
       });
+    }
+  });
+
+  // ==========================================================================
+  // Leader Cycle State, Old/New Theme Transition & 6-Dim Candidate APIs
+  // ==========================================================================
+
+  app.get('/api/leader-cycle', async (req, res) => {
+    try {
+      const autoSync = req.query.autoSync === '1' || req.query.autoSync === 'true';
+      const view = await getLeaderCycleView(store, { autoSyncIfEmpty: autoSync });
+      res.json(view);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : '加载龙头周期与新旧题材切换状态失败',
+      });
+    }
+  });
+
+  app.post('/api/leader-cycle/sync', async (_req, res) => {
+    try {
+      const snapshot = await syncLeaderCycleSnapshot(store);
+      const analyses = store.listLeaderCycleAiAnalyses(8);
+      res.json({
+        snapshot,
+        latestAnalysis: analyses[0] ?? null,
+        analyses,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : '同步全市场龙头周期实盘数据失败',
+      });
+    }
+  });
+
+  app.post('/api/leader-cycle/analyze', async (req, res) => {
+    const body = (req.body || {}) as {
+      requestedModel?: string | null;
+      thinkingEffort?: ThinkingEffort | null;
+    };
+    try {
+      const analysis = await runLeaderCycleAiAnalysis(store, {
+        requestedModel: typeof body.requestedModel === 'string' ? body.requestedModel : null,
+        thinkingEffort: typeof body.thinkingEffort === 'string' ? (body.thinkingEffort as ThinkingEffort) : null,
+      });
+      res.status(201).json({
+        analysis,
+        analyses: store.listLeaderCycleAiAnalyses(8),
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : '龙头周期 AI 深度研判失败',
+      });
+    }
+  });
+
+  app.post('/api/leader-cycle/analyze-stream', async (req, res) => {
+    const body = (req.body || {}) as {
+      requestedModel?: string | null;
+      thinkingEffort?: ThinkingEffort | null;
+    };
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const abortController = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
+    });
+
+    const sendEvent = (eventName: string, payload: unknown) => {
+      if (res.writableEnded) return;
+      res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    try {
+      const analysis = await runLeaderCycleAiAnalysis(store, {
+        requestedModel: typeof body.requestedModel === 'string' ? body.requestedModel : null,
+        thinkingEffort:
+          typeof body.thinkingEffort === 'string' ? (body.thinkingEffort as ThinkingEffort) : null,
+        signal: abortController.signal,
+        onProgress: (ev) => sendEvent('progress', ev),
+      });
+      sendEvent('complete', {
+        analysis,
+        analyses: store.listLeaderCycleAiAnalyses(8),
+      });
+      res.end();
+    } catch (err) {
+      if (!abortController.signal.aborted) {
+        sendEvent('error', {
+          error: err instanceof Error ? err.message : '龙头周期 AI 深度研判失败',
+        });
+      }
+      if (!res.writableEnded) res.end();
     }
   });
 
@@ -1551,10 +1780,11 @@ async function startServer() {
       question?: string;
       focusSector?: string | null;
       requestedModel?: string | null;
+      thinkingEffort?: ThinkingEffort | null;
     };
     const question = typeof body.question === 'string' ? body.question.trim() : '';
     if (!question) {
-      res.status(400).json({ error: '请输入大盘与板块 DeepSeek 分析指令' });
+      res.status(400).json({ error: '请输入大盘与板块 AI 分析指令' });
       return;
     }
 
@@ -1563,6 +1793,13 @@ async function startServer() {
     res.setHeader('Connection', 'keep-alive');
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
+
+    const abortController = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
+    });
 
     const sendEvent = (eventName: string, payload: unknown) => {
       if (res.writableEnded) return;
@@ -1576,26 +1813,97 @@ async function startServer() {
           question,
           focusSector: typeof body.focusSector === 'string' ? body.focusSector : null,
           requestedModel: typeof body.requestedModel === 'string' ? body.requestedModel : null,
+          thinkingEffort: typeof body.thinkingEffort === 'string' ? (body.thinkingEffort as ThinkingEffort) : null,
         },
         {
+          signal: abortController.signal,
           onProgress: (ev) => sendEvent('progress', ev),
         },
       );
       sendEvent('complete', { analysis });
       res.end();
     } catch (err) {
-      if (err instanceof PromptInjectionBlockedError) {
-        sendEvent('error', {
-          error: err.message,
-          blockedInjectionSignals: err.matchedSignals,
-        });
-      } else {
-        sendEvent('error', {
-          error: err instanceof Error ? err.message : 'DeepSeek 大盘与板块结构分析执行失败',
-        });
+      if (!abortController.signal.aborted) {
+        if (err instanceof PromptInjectionBlockedError) {
+          sendEvent('error', {
+            error: err.message,
+            blockedInjectionSignals: err.matchedSignals,
+          });
+        } else {
+          sendEvent('error', {
+            error: err instanceof Error ? err.message : 'AI 大盘与板块结构分析执行失败',
+          });
+        }
       }
-      res.end();
+      if (!res.writableEnded) res.end();
     }
+  });
+
+  // ==========================================================================
+  // Background AI Deep Deliberation APIs (DeepSeek & MiniMax Multi-Source Worker)
+  // ==========================================================================
+
+  app.get('/api/system/llm-resilience', (_req, res) => {
+    try {
+      res.json(getServerLlmResilienceOverview());
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : '读取 AI 队列与熔断状态失败',
+      });
+    }
+  });
+
+  app.get('/api/ai-deliberation/status', (_req, res) => {
+    try {
+      res.json(getAiDeliberationStatusSummary(store));
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : '读取后台 AI 研判状态失败',
+      });
+    }
+  });
+
+  app.post('/api/ai-deliberation/trigger', async (req, res) => {
+    const body = (req.body || {}) as {
+      scope?: string;
+      requestedModel?: string | null;
+      thinkingEffort?: ThinkingEffort | null;
+    };
+    try {
+      const scope = parseDeliberationScope(body.scope);
+      const result = await ensureSnapshotAndEnqueueDeliberationJob(
+        store,
+        {
+          scope,
+          requestedModel: typeof body.requestedModel === 'string' ? body.requestedModel : null,
+          thinkingEffort: typeof body.thinkingEffort === 'string' ? (body.thinkingEffort as ThinkingEffort) : null,
+          triggerSource: 'MANUAL',
+        },
+        {
+          syncMarketSector: () => syncMarketSectorStructure(store),
+          syncShortTermRadar: () => syncFullMarketShortTermRadar(store),
+        },
+      );
+      res.status(202).json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : '启动后台 AI 深度研判任务失败',
+      });
+    }
+  });
+
+  app.get('/api/ai-deliberation/jobs/:jobId', (req, res) => {
+    const jobId = String(req.params.jobId || '').trim();
+    if (!jobId || jobId.length > 64) {
+      res.status(400).json({ error: '无效的任务 ID' });
+      return;
+    }
+    const job = store.getAiDeliberationJob(jobId);
+    if (!job) {
+      res.status(404).json({ error: `未找到后台 AI 研判任务：${jobId}` });
+      return;
+    }
+    res.json({ job });
   });
 
   // ==========================================================================
@@ -2197,6 +2505,7 @@ async function startServer() {
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Investment OS server listening on http://0.0.0.0:${PORT}`);
     void bootstrapTushareIfNeeded(store);
+    void bootstrapLlmModelCatalogs();
   });
 }
 

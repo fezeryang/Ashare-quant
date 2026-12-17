@@ -14,10 +14,21 @@ import type {
   EventCitation,
   IntelligenceQaMessage,
   IntelligenceQaMode,
+  LlmProvidersRuntimeMeta,
   MidShortFactorDecomposition,
   MidShortFactorSignal,
   MidShortRegimeTag,
+  ThinkingEffort,
 } from '../../domain/types';
+import {
+  LlmModelSelect,
+  LlmReasoningSummaryBox,
+  ThinkingEffortSelect,
+  buildMissingApiKeyNotice,
+  formatProviderBadgeLabel,
+  formatThinkingEffortLabel,
+  resolveEffectiveLlmConfigured,
+} from '../common/LlmModelControls';
 import { SafeMarkdownProse } from './SafeMarkdownProse';
 
 interface FactorSyncReportItem {
@@ -31,6 +42,7 @@ export interface MidShortFactorQaSubPanelProps {
   deepseekConfigured: boolean;
   deepseekModel: string;
   availableModels: string[];
+  llmProviders?: LlmProvidersRuntimeMeta | null;
   selectedAnnouncementId: string;
   onInspectCitation: (citation: EventCitation) => void;
   onDataSynced?: () => void;
@@ -107,11 +119,13 @@ export const MidShortFactorQaSubPanel: React.FC<MidShortFactorQaSubPanelProps> =
   symbol,
   deepseekConfigured,
   deepseekModel,
-  availableModels,
+  availableModels: _availableModels,
+  llmProviders,
   selectedAnnouncementId,
   onInspectCitation,
   onDataSynced,
 }) => {
+  const llmConfigured = resolveEffectiveLlmConfigured(llmProviders, deepseekConfigured);
   const [analysis, setAnalysis] = useState<MidShortFactorDecomposition | null>(null);
   const [loadingAnalysis, setLoadingAnalysis] = useState(false);
   const [syncingFactors, setSyncingFactors] = useState(false);
@@ -120,7 +134,10 @@ export const MidShortFactorQaSubPanel: React.FC<MidShortFactorQaSubPanelProps> =
   const [messages, setMessages] = useState<IntelligenceQaMessage[]>([]);
   const [loadingQaList, setLoadingQaList] = useState(false);
   const [qaMode, setQaMode] = useState<IntelligenceQaMode>('QA');
-  const [selectedModel, setSelectedModel] = useState<string>('default');
+  const [selectedModel, setSelectedModel] = useState<string>('');
+  const [thinkingEffort, setThinkingEffort] = useState<ThinkingEffort>(
+    llmProviders?.defaultThinkingEffort ?? 'high',
+  );
   const [questionInput, setQuestionInput] = useState<string>('');
   const [asking, setAsking] = useState(false);
   const [promotingId, setPromotingId] = useState<string | null>(null);
@@ -197,13 +214,14 @@ export const MidShortFactorQaSubPanel: React.FC<MidShortFactorQaSubPanelProps> =
           symbol,
           question: q,
           mode: activeMode,
-          requestedModel: selectedModel === 'default' ? null : selectedModel,
+          requestedModel: selectedModel && selectedModel !== 'default' ? selectedModel : null,
+          thinkingEffort,
           announcementId: selectedAnnouncementId || null,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || 'DeepSeek 智能问答执行失败');
+        throw new Error(data.error || 'AI 智能问答执行失败');
       }
       const created = data.message as IntelligenceQaMessage;
       setMessages((prev) => [created, ...prev]);
@@ -212,11 +230,11 @@ export const MidShortFactorQaSubPanel: React.FC<MidShortFactorQaSubPanelProps> =
       }
       setNoticeMsg(
         activeMode === 'DEEP_REPORT'
-          ? `已生成 ${symbol} 中短线深度研报（模型：${created.modelUsed ?? deepseekModel}）。`
+          ? `已生成 ${symbol} 中短线深度研报（${formatProviderBadgeLabel(created.providerUsed, created.modelUsed)} · ${created.modelUsed ?? deepseekModel}）。`
           : `已完成 ${symbol} 财报与公告智能问答。`,
       );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'DeepSeek 智能问答执行失败');
+      setErrorMsg(err instanceof Error ? err.message : 'AI 智能问答执行失败');
     } finally {
       setAsking(false);
     }
@@ -300,7 +318,7 @@ export const MidShortFactorQaSubPanel: React.FC<MidShortFactorQaSubPanelProps> =
               )}
             </div>
             <p className="mt-1 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
-              全部指标由本地 SQLite 真实 PIT 财报、前复权日线、Tushare 每日估值与巨潮公告确定性核算；缺失维度如实标记 UNAVAILABLE，绝不编造一致预期。
+              全部指标由本地真实 PIT 财报（严格按当时实际公告披露时间统计，防止事后偷窥未来数据）、前复权日线、Tushare 每日估值与巨潮公告确定性核算；缺失维度如实标记 UNAVAILABLE，绝不编造预测。
             </p>
           </div>
 
@@ -521,15 +539,15 @@ export const MidShortFactorQaSubPanel: React.FC<MidShortFactorQaSubPanelProps> =
         </div>
       </section>
 
-      {/* SECTION 2: DeepSeek Grounded Q&A & Deep Research Report Engine */}
+      {/* SECTION 2: Multi-Provider Grounded Q&A & Deep Research Report Engine */}
       <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-col gap-3 border-b border-slate-200 px-5 py-4 lg:flex-row lg:items-center lg:justify-between dark:border-slate-800">
           <div className="min-w-0">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              DeepSeek 财报/公告智能问答与深度研报引擎 · {symbol}
+              AI 财报/公告智能问答与深度研报引擎（DeepSeek · MiniMax 套餐）· {symbol}
             </h2>
             <p className="mt-1 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
-              自动挂载上方 6 因子拆解、近 6 期 PIT 财报三表与已解析巨潮 PDF 原文切片（非信任 XML 隔离）；强制核验页码引用与提示词注入拦截。
+              自动挂载上方 6 因子拆解、近 6 期实际披露口径财报三表与已解析巨潮 PDF 原文切片，用通俗中文直白讲透逻辑与风险；强制核验页码引用与注入拦截。
             </p>
           </div>
 
@@ -562,19 +580,22 @@ export const MidShortFactorQaSubPanel: React.FC<MidShortFactorQaSubPanelProps> =
               </button>
             </div>
 
-            <select
-              aria-label="选择问答推理模型"
+            <LlmModelSelect
+              ariaLabel="选择问答推理模型"
               value={selectedModel}
-              onChange={(e) => setSelectedModel(e.target.value)}
-              className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-            >
-              <option value="default">默认（{deepseekModel}）</option>
-              {availableModels.map((m) => (
-                <option key={m} value={m}>
-                  {m}
-                </option>
-              ))}
-            </select>
+              llmProviders={llmProviders}
+              allowAutoOption
+              autoOptionLabel={`自动（研报→${llmProviders?.defaultComplexModel ?? 'deepseek-v4-pro'} / 问答→${deepseekModel}）`}
+              disabled={asking}
+              onChange={setSelectedModel}
+            />
+
+            <ThinkingEffortSelect
+              ariaLabel="选择问答思考度"
+              value={thinkingEffort}
+              disabled={asking}
+              onChange={setThinkingEffort}
+            />
 
             {messages.length > 0 && (
               <button
@@ -632,17 +653,18 @@ export const MidShortFactorQaSubPanel: React.FC<MidShortFactorQaSubPanelProps> =
               }}
               placeholder={
                 qaMode === 'DEEP_REPORT'
-                  ? `输入深度研报聚焦方向（如：结合 ${symbol} 三季报与最新公告，给出 5–60 日中短线催化、现金流排雷与反方证伪）...`
-                  : `向 DeepSeek 提问关于 ${symbol} 的财报质量、公告细节、预期差量价反馈或中短线风险（Ctrl+Enter 发送）...`
+                  ? `输入深度研报聚焦方向（如：结合 ${symbol} 三季报与最新公告，用大白话给出 5–60 日中短线催化、现金流排雷与反方证伪）...`
+                  : `向 DeepSeek / MiniMax 提问关于 ${symbol} 的财报质量、公告细节、预期差量价反馈或中短线风险（Ctrl+Enter 发送）...`
               }
               className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-xs leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
             />
 
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                {deepseekConfigured
-                  ? `服务端 DeepSeek 已就绪 · 严格只读（禁止下单与改账）`
-                  : '未检测到服务端 DEEPSEEK_API_KEY（提交后将如实返回配置提示，绝不生成模拟回答）'}
+                {llmConfigured
+                  ? '服务端 AI 推理引擎已就绪 · 严格只读（禁止下单与改账）'
+                  : buildMissingApiKeyNotice(llmProviders) ||
+                    '未检测到服务端 AI 密钥（DEEPSEEK_API_KEY 或 MINIMAX_API_KEY），提交后将如实报错，绝不生成模拟回答'}
               </div>
 
               <button
@@ -654,8 +676,8 @@ export const MidShortFactorQaSubPanel: React.FC<MidShortFactorQaSubPanelProps> =
                 <span>
                   {asking
                     ? qaMode === 'DEEP_REPORT'
-                      ? 'DeepSeek 深度研报生成中...'
-                      : 'DeepSeek 证据推理中...'
+                      ? 'AI 深度研报生成中...'
+                      : 'AI 证据推理中...'
                     : qaMode === 'DEEP_REPORT'
                       ? '生成中短线深度研报'
                       : '发送财报/公告提问'}
@@ -695,7 +717,15 @@ export const MidShortFactorQaSubPanel: React.FC<MidShortFactorQaSubPanelProps> =
                         {msg.mode === 'DEEP_REPORT' ? '中短线深度研报' : '精准智能问答'}
                       </span>
                       <span>·</span>
-                      <span>{msg.modelUsed ?? 'DeepSeek'}</span>
+                      <span>
+                        {formatProviderBadgeLabel(msg.providerUsed, msg.modelUsed)} · {msg.modelUsed ?? 'DeepSeek'}
+                      </span>
+                      {msg.thinkingEffort && (
+                        <>
+                          <span>·</span>
+                          <span>{formatThinkingEffortLabel(msg.thinkingEffort)}</span>
+                        </>
+                      )}
                       {msg.tokenUsage && (
                         <>
                           <span>·</span>
@@ -773,6 +803,13 @@ export const MidShortFactorQaSubPanel: React.FC<MidShortFactorQaSubPanelProps> =
                     </div>
                   </div>
                 )}
+
+                <LlmReasoningSummaryBox
+                  reasoningSummary={msg.reasoningSummary}
+                  providerUsed={msg.providerUsed}
+                  modelUsed={msg.modelUsed}
+                  thinkingEffort={msg.thinkingEffort}
+                />
 
                 {/* Safe Rendered Answer Prose */}
                 <SafeMarkdownProse content={msg.answerMarkdown} />

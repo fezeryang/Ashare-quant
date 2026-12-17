@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  AlertTriangle,
   ChevronDown,
   ChevronUp,
   History,
@@ -11,11 +10,24 @@ import {
 } from 'lucide-react';
 import type {
   ForecastPipelineStep,
+  LlmProvidersRuntimeMeta,
+  LlmResilienceTelemetry,
   MarketSectorAiAnalysisRecord,
   SectorStructureItem,
+  ThinkingEffort,
 } from '../../domain/types';
+import {
+  LlmModelSelect,
+  LlmReasoningSummaryBox,
+  ThinkingEffortSelect,
+  formatProviderBadgeLabel,
+  formatThinkingEffortLabel,
+  resolveEffectiveLlmConfigured,
+} from '../common/LlmModelControls';
+import { StreamingThinkingPanel } from '../common/StreamingThinkingPanel';
 import { SafeInlineMarkdown, SafeMarkdownProse } from '../intelligence/SafeMarkdownProse';
 import { ForecastPipelineStepper } from '../intelligence/ShortTermVisualBoard';
+import { SectorAiVisualBoard } from './SectorAiVisualBoard';
 
 export interface MarketSectorAiWorkbenchProps {
   selectedSector: SectorStructureItem | null;
@@ -28,16 +40,26 @@ export interface MarketSectorAiWorkbenchProps {
   onClearFocusSector: () => void;
   requestedModel: string;
   onRequestedModelChange: (model: string) => void;
+  thinkingEffort: ThinkingEffort;
+  onThinkingEffortChange: (effort: ThinkingEffort) => void;
+  llmProviders?: LlmProvidersRuntimeMeta | null;
   running: boolean;
   liveSteps: ForecastPipelineStep[];
   liveElapsedMs: number | null;
   liveDetail: string | null;
+  liveThinkingText?: string;
+  liveThinkingChars?: number;
+  liveContentChars?: number;
+  liveThinkingPhase?: 'thinking' | 'content' | null;
+  liveResilience?: LlmResilienceTelemetry | null;
+  onCancelAnalysis?: () => void;
   error: string | null;
   blockedSignals: string[];
   deepseekConfigured: boolean;
   deepseekDefaultModel: string;
   onRunAnalysis: (overrideQuestion?: string, overrideFocusSector?: string | null) => void;
   onNavigateToTerminal: (symbol: string) => void;
+  onNavigateToIntelligence: (symbol: string, subTab?: 'factor-qa' | 'harness') => void;
   onSelectSectorByName: (sectorName: string) => void;
 }
 
@@ -52,20 +74,32 @@ export const MarketSectorAiWorkbench: React.FC<MarketSectorAiWorkbenchProps> = (
   onClearFocusSector,
   requestedModel,
   onRequestedModelChange,
+  thinkingEffort,
+  onThinkingEffortChange,
+  llmProviders,
   running,
   liveSteps,
   liveElapsedMs,
   liveDetail,
+  liveThinkingText = '',
+  liveThinkingChars = 0,
+  liveContentChars = 0,
+  liveThinkingPhase = null,
+  liveResilience = null,
+  onCancelAnalysis,
   error,
   blockedSignals,
   deepseekConfigured,
-  deepseekDefaultModel,
+  deepseekDefaultModel: _deepseekDefaultModel,
   onRunAnalysis,
   onNavigateToTerminal,
+  onNavigateToIntelligence,
   onSelectSectorByName,
 }) => {
+  const anyLlmConfigured = resolveEffectiveLlmConfigured(llmProviders, deepseekConfigured);
   const [showEpistemic, setShowEpistemic] = useState(false);
-  const [showFullReport, setShowFullReport] = useState(true);
+  const [showTextSynthesis, setShowTextSynthesis] = useState(false);
+  const [showFullReport, setShowFullReport] = useState(false);
 
   const presets = [
     {
@@ -114,36 +148,40 @@ export const MarketSectorAiWorkbench: React.FC<MarketSectorAiWorkbenchProps> = (
           <div className="flex items-center gap-2">
             <Sparkles className="h-4 w-4 text-sky-600 dark:text-sky-400" aria-hidden="true" />
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              DeepSeek 大盘 · 板块 · 领涨领跌状态 AI 深度研判台
+              大盘 · 板块 · 领涨领跌状态 AI 深度研判台
             </h2>
           </div>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            自动注入实时 8 大指数、全行业领涨/领跌状态与前排后排代表个股；严格只读研究，内置提示词注入拦截
+            自动注入实时 8 大指数、全行业领涨/领跌数据与代表个股，强制用日常大白话解释因果；支持 DeepSeek 与 MiniMax 套餐模型及思考度调节
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <label className="sr-only" htmlFor="msa-model-select">
-            选择 DeepSeek 模型
-          </label>
-          <select
-            id="msa-model-select"
+          <LlmModelSelect
+            ariaLabel="选择大盘与板块 AI 研判模型"
             value={requestedModel}
-            onChange={(e) => onRequestedModelChange(e.target.value)}
-            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-          >
-            <option value="">默认 ({deepseekDefaultModel})</option>
-            <option value="deepseek-chat">deepseek-chat</option>
-            <option value="deepseek-reasoner">deepseek-reasoner</option>
-          </select>
+            llmProviders={llmProviders}
+            disabled={running}
+            allowAutoOption
+            autoOptionLabel={`智能默认 (${llmProviders?.defaultComplexModel ?? 'deepseek-v4-pro'})`}
+            onChange={onRequestedModelChange}
+          />
+          <ThinkingEffortSelect
+            ariaLabel="选择大盘与板块 AI 思考度"
+            value={thinkingEffort}
+            disabled={running}
+            onChange={onThinkingEffortChange}
+          />
           <span
             className={`font-mono text-[11px] ${
-              deepseekConfigured
+              anyLlmConfigured
                 ? 'text-emerald-700 dark:text-emerald-400'
                 : 'text-amber-700 dark:text-amber-400'
             }`}
           >
-            {deepseekConfigured ? 'DeepSeek 已就绪' : '未检测到 DEEPSEEK_API_KEY'}
+            {anyLlmConfigured
+              ? 'AI 引擎已就绪'
+              : '未检测到 DEEPSEEK_API_KEY / MINIMAX_API_KEY'}
           </span>
         </div>
       </div>
@@ -188,12 +226,12 @@ export const MarketSectorAiWorkbench: React.FC<MarketSectorAiWorkbenchProps> = (
             value={question}
             onChange={(e) => onQuestionChange(e.target.value)}
             rows={2}
-            placeholder="输入您想让 DeepSeek 研判的大盘、板块或领涨/领跌状态问题..."
+            placeholder="输入您想让 AI 研判的大盘、板块或领涨/领跌状态问题..."
             className="min-h-[60px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
           />
           <button
             type="button"
-            disabled={running || !question.trim()}
+            disabled={running || !question.trim() || !anyLlmConfigured}
             onClick={() => onRunAnalysis()}
             className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-sky-600 dark:hover:bg-sky-500 sm:w-36"
           >
@@ -234,7 +272,7 @@ export const MarketSectorAiWorkbench: React.FC<MarketSectorAiWorkbenchProps> = (
 
       {/* Live SSE Pipeline Stepper */}
       {(running || liveSteps.length > 0) && (
-        <div className="mt-3">
+        <div className="mt-3 space-y-2.5">
           <ForecastPipelineStepper
             steps={running ? liveSteps : activeAnalysis?.pipelineSteps ?? liveSteps}
             liveRunning={running}
@@ -242,6 +280,22 @@ export const MarketSectorAiWorkbench: React.FC<MarketSectorAiWorkbenchProps> = (
             statusDetail={liveDetail}
             compact
           />
+          {(running || (error && (liveThinkingText || liveResilience))) && (
+            <StreamingThinkingPanel
+              running={running}
+              thinkingText={liveThinkingText}
+              thinkingChars={liveThinkingChars}
+              contentChars={liveContentChars}
+              phase={liveThinkingPhase}
+              elapsedMs={liveElapsedMs}
+              provider={liveResilience?.provider}
+              model={liveResilience?.model ?? (requestedModel || llmProviders?.defaultComplexModel)}
+              thinkingEffort={thinkingEffort}
+              resilience={liveResilience}
+              statusDetail={liveDetail}
+              onCancel={running ? onCancelAnalysis : undefined}
+            />
+          )}
         </div>
       )}
 
@@ -275,87 +329,43 @@ export const MarketSectorAiWorkbench: React.FC<MarketSectorAiWorkbenchProps> = (
         </div>
       )}
 
-      {/* Active Analysis Result */}
+      {/* Active Analysis Result: Visual-First Interactive Decision Board */}
       {activeAnalysis ? (
         <div className="mt-4 space-y-4">
-          {/* 5 Structured Verdict Cards */}
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
-            <div className="rounded-lg border border-slate-200 bg-slate-50/40 p-3 dark:border-slate-800 dark:bg-slate-950/40">
-              <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                大盘总定性
-              </div>
-              <p className="mt-1 text-xs leading-relaxed text-slate-900 dark:text-slate-100">
-                <SafeInlineMarkdown text={activeAnalysis.broadMarketVerdict} />
-              </p>
-            </div>
+          <SectorAiVisualBoard
+            analysis={activeAnalysis}
+            focusSector={activeAnalysis.focusSector}
+            mode="full"
+            running={running}
+            onNavigateToTerminal={onNavigateToTerminal}
+            onNavigateToIntelligence={onNavigateToIntelligence}
+            onSelectSectorByName={onSelectSectorByName}
+            onReRunVisualAi={() =>
+              onRunAnalysis(
+                activeAnalysis.question || question,
+                activeAnalysis.focusSector ?? focusSectorName,
+              )
+            }
+          />
 
-            <div className="rounded-lg border border-slate-200 bg-slate-50/40 p-3 dark:border-slate-800 dark:bg-slate-950/40">
-              <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                大小盘风格与流动性诊断
-              </div>
-              <p className="mt-1 text-xs leading-relaxed text-slate-900 dark:text-slate-100">
-                <SafeInlineMarkdown text={activeAnalysis.styleAndLiquidityDiagnosis} />
-              </p>
-            </div>
+          <LlmReasoningSummaryBox
+            reasoningSummary={activeAnalysis.reasoningSummary}
+            providerUsed={activeAnalysis.providerUsed}
+            modelUsed={activeAnalysis.modelUsed}
+            thinkingEffort={activeAnalysis.thinkingEffort}
+          />
 
-            <div className="rounded-lg border border-slate-200 bg-slate-50/40 p-3 dark:border-slate-800 dark:bg-slate-950/40">
-              <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                仓位与轮动纪律
-              </div>
-              <p className="mt-1 text-xs leading-relaxed text-slate-900 dark:text-slate-100">
-                <SafeInlineMarkdown text={activeAnalysis.positionAndRotationDiscipline} />
-              </p>
-            </div>
-
-            <div className="rounded-lg border border-rose-200/80 bg-rose-50/30 p-3 dark:border-rose-900/50 dark:bg-rose-950/15 md:col-span-1 lg:col-span-1">
-              <div className="text-[11px] font-semibold text-rose-700 dark:text-rose-400">
-                领涨板块状态总结
-              </div>
-              <p className="mt-1 text-xs leading-relaxed text-slate-800 dark:text-slate-200">
-                <SafeInlineMarkdown text={activeAnalysis.leadingRiseStateSummary} />
-              </p>
-            </div>
-
-            <div className="rounded-lg border border-emerald-200/80 bg-emerald-50/30 p-3 dark:border-emerald-900/50 dark:bg-emerald-950/15 md:col-span-1 lg:col-span-2">
-              <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-                领跌板块状态与排雷总结
-              </div>
-              <p className="mt-1 text-xs leading-relaxed text-slate-800 dark:text-slate-200">
-                <SafeInlineMarkdown text={activeAnalysis.leadingFallStateSummary} />
-              </p>
-            </div>
-
-            {activeAnalysis.dualFeedbackDiagnosis && (
-              <div className="rounded-lg border border-sky-200/80 bg-sky-50/30 p-3 dark:border-sky-900/50 dark:bg-sky-950/15 md:col-span-2 lg:col-span-3">
-                <div className="text-[11px] font-semibold text-sky-800 dark:text-sky-300">
-                  双环群体博弈诊断（追涨环 vs 抄底环 · P05收敛与补跌风险）
-                </div>
-                <p className="mt-1 text-xs leading-relaxed text-slate-800 dark:text-slate-200">
-                  <SafeInlineMarkdown text={activeAnalysis.dualFeedbackDiagnosis} />
-                </p>
-                {activeAnalysis.modernAdaptationNotes &&
-                  activeAnalysis.modernAdaptationNotes.length > 0 && (
-                    <ul className="mt-2 space-y-1 border-t border-sky-200/60 pt-2 text-[11px] text-slate-700 dark:border-sky-900/50 dark:text-slate-300">
-                      {activeAnalysis.modernAdaptationNotes.map((note, idx) => (
-                        <li key={idx} className="flex items-start gap-1.5">
-                          <span className="mt-0.5 shrink-0 text-sky-600 dark:text-sky-400">·</span>
-                          <span className="min-w-0 flex-1">
-                            <SafeInlineMarkdown text={note} />
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-              </div>
-            )}
-          </div>
-
-          {/* Sector Tactical Cards */}
+          {/* Compact Sector Tactical Cards with Mini Dimension Bars */}
           {activeAnalysis.sectorTacticalCards.length > 0 && (
             <div>
-              <h3 className="mb-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
-                重点板块结构拆解卡片（领涨 / 领跌 / 轮动观察）
-              </h3>
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  重点板块结构拆解卡（点击板块直达 109 行业深拆）
+                </h3>
+                <span className="text-[10px] text-slate-400">
+                  共 {activeAnalysis.sectorTacticalCards.length} 个核心跟踪方向
+                </span>
+              </div>
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                 {activeAnalysis.sectorTacticalCards.map((card, idx) => {
                   const sideLabel =
@@ -393,24 +403,40 @@ export const MarketSectorAiWorkbench: React.FC<MarketSectorAiWorkbenchProps> = (
                         </div>
                       </div>
 
-                      <div className="mt-2 space-y-1.5 text-xs leading-relaxed text-slate-700 dark:text-slate-300">
+                      {/* Mini 5-Dimension Score Strip if available */}
+                      {card.dimensionScores && card.dimensionScores.length > 0 && (
+                        <div className="mt-2 grid grid-cols-5 gap-1.5 border-b border-slate-100 pb-2 dark:border-slate-800">
+                          {card.dimensionScores.slice(0, 5).map((d) => (
+                            <div key={d.dimension} className="text-center">
+                              <div className="truncate text-[9.5px] text-slate-500 dark:text-slate-400">
+                                {d.dimension}
+                              </div>
+                              <div className="font-mono text-[11px] font-bold text-slate-900 tabular-nums dark:text-slate-100">
+                                {d.score}
+                              </div>
+                              <div className="mt-0.5 h-1 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                                <div
+                                  className={`h-full rounded-full ${
+                                    d.score >= 70
+                                      ? 'bg-rose-500'
+                                      : d.score <= 35
+                                        ? 'bg-emerald-500'
+                                        : 'bg-sky-500'
+                                  }`}
+                                  style={{ width: `${Math.max(8, d.score)}%` }}
+                                />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="mt-2 space-y-1 text-[11px] leading-relaxed text-slate-700 dark:text-slate-300">
                         <p>
                           <span className="font-semibold text-slate-900 dark:text-slate-100">
                             资金结构：
                           </span>
                           <SafeInlineMarkdown text={card.capitalStructureVerdict} />
-                        </p>
-                        <p>
-                          <span className="font-semibold text-rose-700 dark:text-rose-400">
-                            领涨表现：
-                          </span>
-                          <SafeInlineMarkdown text={card.leaderBehaviorNote} />
-                        </p>
-                        <p>
-                          <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                            领跌警示：
-                          </span>
-                          <SafeInlineMarkdown text={card.laggardWarningNote} />
                         </p>
                         <p>
                           <span className="font-semibold text-sky-700 dark:text-sky-400">
@@ -421,7 +447,7 @@ export const MarketSectorAiWorkbench: React.FC<MarketSectorAiWorkbenchProps> = (
                       </div>
 
                       {card.keySymbols.length > 0 && (
-                        <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2 dark:border-slate-800">
+                        <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2 dark:border-slate-800">
                           <span className="text-[10px] text-slate-400">关联标的：</span>
                           {card.keySymbols.map((sym) => (
                             <button
@@ -442,27 +468,76 @@ export const MarketSectorAiWorkbench: React.FC<MarketSectorAiWorkbenchProps> = (
             </div>
           )}
 
-          {/* Contrarian Warnings (crisp 1px rose border, SafeInlineMarkdown) */}
-          {activeAnalysis.contrarianWarnings.length > 0 && (
-            <div className="rounded-lg border border-rose-200 bg-rose-50/40 p-3 dark:border-rose-900/60 dark:bg-rose-950/20">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-rose-800 dark:text-rose-300">
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>独立反方泼冷水与防接盘 / 防接飞刀警示</span>
+          {/* Collapsible Structured Text Synthesis (Dual Feedback + Style + Discipline) */}
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => setShowTextSynthesis((v) => !v)}
+              className="flex w-full items-center justify-between px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800/40"
+            >
+              <span>文字结构摘录（风格流动性 / 领涨领跌定性 / 双环2026实情校准）</span>
+              {showTextSynthesis ? (
+                <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+            </button>
+            {showTextSynthesis && (
+              <div className="grid grid-cols-1 gap-2.5 border-t border-slate-200 p-3 text-xs dark:border-slate-800 md:grid-cols-2">
+                <div className="rounded-md border border-slate-200 bg-slate-50/40 p-2.5 dark:border-slate-800 dark:bg-slate-950/40">
+                  <div className="text-[10px] font-semibold text-slate-500">大小盘风格与流动性</div>
+                  <p className="mt-1 leading-relaxed text-slate-800 dark:text-slate-200">
+                    <SafeInlineMarkdown text={activeAnalysis.styleAndLiquidityDiagnosis} />
+                  </p>
+                </div>
+                <div className="rounded-md border border-slate-200 bg-slate-50/40 p-2.5 dark:border-slate-800 dark:bg-slate-950/40">
+                  <div className="text-[10px] font-semibold text-slate-500">仓位与轮动纪律</div>
+                  <p className="mt-1 leading-relaxed text-slate-800 dark:text-slate-200">
+                    <SafeInlineMarkdown text={activeAnalysis.positionAndRotationDiscipline} />
+                  </p>
+                </div>
+                <div className="rounded-md border border-rose-200/70 bg-rose-50/25 p-2.5 dark:border-rose-900/50 dark:bg-rose-950/15">
+                  <div className="text-[10px] font-semibold text-rose-700 dark:text-rose-400">
+                    领涨板块总结
+                  </div>
+                  <p className="mt-1 leading-relaxed text-slate-800 dark:text-slate-200">
+                    <SafeInlineMarkdown text={activeAnalysis.leadingRiseStateSummary} />
+                  </p>
+                </div>
+                <div className="rounded-md border border-emerald-200/70 bg-emerald-50/25 p-2.5 dark:border-emerald-900/50 dark:bg-emerald-950/15">
+                  <div className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
+                    领跌排雷总结
+                  </div>
+                  <p className="mt-1 leading-relaxed text-slate-800 dark:text-slate-200">
+                    <SafeInlineMarkdown text={activeAnalysis.leadingFallStateSummary} />
+                  </p>
+                </div>
+                {activeAnalysis.dualFeedbackDiagnosis && (
+                  <div className="rounded-md border border-sky-200/80 bg-sky-50/30 p-2.5 dark:border-sky-900/50 dark:bg-sky-950/15 md:col-span-2">
+                    <div className="text-[10px] font-semibold text-sky-800 dark:text-sky-300">
+                      双环群体博弈与 2026 实情校准
+                    </div>
+                    <p className="mt-1 leading-relaxed text-slate-800 dark:text-slate-200">
+                      <SafeInlineMarkdown text={activeAnalysis.dualFeedbackDiagnosis} />
+                    </p>
+                    {activeAnalysis.modernAdaptationNotes &&
+                      activeAnalysis.modernAdaptationNotes.length > 0 && (
+                        <ul className="mt-1.5 space-y-1 border-t border-sky-200/60 pt-1.5 text-[11px] text-slate-700 dark:border-sky-900/50 dark:text-slate-300">
+                          {activeAnalysis.modernAdaptationNotes.map((note, idx) => (
+                            <li key={idx} className="flex items-start gap-1.5">
+                              <span className="mt-0.5 shrink-0 text-sky-600 dark:text-sky-400">·</span>
+                              <span className="min-w-0 flex-1">
+                                <SafeInlineMarkdown text={note} />
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                  </div>
+                )}
               </div>
-              <ul className="mt-2 space-y-1.5 text-xs leading-relaxed text-rose-900/90 dark:text-rose-200/90">
-                {activeAnalysis.contrarianWarnings.map((warn, idx) => (
-                  <li key={idx} className="flex items-start gap-2">
-                    <span className="mt-0.5 shrink-0 text-rose-500" aria-hidden="true">
-                      ·
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <SafeInlineMarkdown text={warn} />
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
+            )}
+          </div>
 
           {/* Full Markdown Report (Collapsible) */}
           <div className="rounded-lg border border-slate-200 bg-slate-50/30 dark:border-slate-800 dark:bg-slate-950/30">
@@ -472,11 +547,14 @@ export const MarketSectorAiWorkbench: React.FC<MarketSectorAiWorkbenchProps> = (
               className="flex w-full flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-left hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
             >
               <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                DeepSeek 完整结构研判报告
+                {formatProviderBadgeLabel(activeAnalysis.providerUsed, activeAnalysis.modelUsed)} 完整结构研判报告
               </span>
               <div className="flex items-center gap-2 font-mono text-[10px] text-slate-500 tabular-nums dark:text-slate-400">
                 <span>
                   模型 {activeAnalysis.modelUsed ?? '—'}
+                  {activeAnalysis.thinkingEffort
+                    ? ` · ${formatThinkingEffortLabel(activeAnalysis.thinkingEffort)}`
+                    : ''}
                   {activeAnalysis.tokenUsage?.totalTokens
                     ? ` · ${activeAnalysis.tokenUsage.totalTokens} tokens`
                     : ''}
@@ -551,7 +629,7 @@ export const MarketSectorAiWorkbench: React.FC<MarketSectorAiWorkbenchProps> = (
         </div>
       ) : (
         <div className="mt-4 rounded-lg border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
-          点击上方任意预设指令或输入自定义问题，即可让 DeepSeek 基于实时 8 大指数与全板块领涨/领跌状态生成结构化研判。
+          点击上方任意预设指令或输入自定义问题，即可让 DeepSeek / MiniMax 基于实时 8 大指数与全板块领涨/领跌状态生成通俗白话与交互式图谱研判。
         </div>
       )}
     </section>

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -8,10 +8,15 @@ import {
   Layers,
   RefreshCw,
   ShieldAlert,
+  SlidersHorizontal,
   Sparkles,
   Target,
 } from 'lucide-react';
-import type { StockFullDiagnosisSnapshot } from '../../domain/types';
+import type {
+  StockFullDiagnosisSnapshot,
+  StockIntelDossier,
+} from '../../domain/types';
+import { StockIntelDossierPanel } from '../intelligence/StockIntelDossierPanel';
 
 function fmtPrice(v: number | null | undefined): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return '--';
@@ -48,6 +53,85 @@ export const StockPredictiveCockpit: React.FC<StockPredictiveCockpitProps> = ({
   onNavigateToQuant,
   onNavigateToMarketSector,
 }) => {
+  const [selectedDimId, setSelectedDimId] = useState<string | null>(null);
+  const [hoveredScenarioId, setHoveredScenarioId] = useState<string | null>(null);
+  const [selectedScenarioId, setSelectedScenarioId] = useState<string | null>(null);
+
+  // Interactive R/R Plan Simulator state (read-only math calculator, zero order execution)
+  const [simEntry, setSimEntry] = useState<string>('');
+  const [simStop, setSimStop] = useState<string>('');
+  const [simTarget, setSimTarget] = useState<string>('');
+
+  // Embedded 8-channel real intelligence dossier
+  const [dossier, setDossier] = useState<StockIntelDossier | null>(null);
+  const [dossierLoading, setDossierLoading] = useState(false);
+  const [dossierSyncing, setDossierSyncing] = useState(false);
+  const [dossierError, setDossierError] = useState<string | null>(null);
+
+  const activeSymbol = diagnosis?.symbol ?? null;
+
+  useEffect(() => {
+    if (!diagnosis) return;
+    const cur = diagnosis.currentPrice;
+    const bear = diagnosis.predictiveScenarios.find((s) => s.id === 'BEAR_INVALIDATION');
+    const bull = diagnosis.predictiveScenarios.find((s) => s.id === 'BULL_BREAKOUT');
+    if (cur && cur > 0) {
+      setSimEntry(cur.toFixed(2));
+      const defaultStop =
+        diagnosis.technicals?.supportLevels[0]?.price ?? bear?.invalidationPrice ?? cur * 0.94;
+      const defaultTarget =
+        bull?.targetPriceHigh ?? diagnosis.technicals?.resistanceLevels[0]?.price ?? cur * 1.09;
+      setSimStop(Math.max(0.01, defaultStop).toFixed(2));
+      setSimTarget(Math.max(cur * 1.01, defaultTarget).toFixed(2));
+    }
+    setSelectedDimId(diagnosis.dimensions[0]?.id ?? null);
+    setSelectedScenarioId(null);
+  }, [diagnosis]);
+
+  useEffect(() => {
+    if (!activeSymbol) {
+      setDossier(null);
+      return;
+    }
+    let cancelled = false;
+    setDossierLoading(true);
+    setDossierError(null);
+    fetch(`/api/intelligence/stock-dossier?symbol=${encodeURIComponent(activeSymbol)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json: { dossier?: StockIntelDossier | null } | null) => {
+        if (!cancelled) setDossier(json?.dossier ?? null);
+      })
+      .catch(() => {
+        if (!cancelled) setDossier(null);
+      })
+      .finally(() => {
+        if (!cancelled) setDossierLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSymbol]);
+
+  const handleSyncDossier = useCallback(async () => {
+    if (!activeSymbol) return;
+    setDossierSyncing(true);
+    setDossierError(null);
+    try {
+      const resp = await fetch('/api/intelligence/stock-dossier/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ symbol: activeSymbol }),
+      });
+      const json = (await resp.json()) as { dossier?: StockIntelDossier; error?: string };
+      if (!resp.ok || !json.dossier) throw new Error(json.error || `HTTP ${resp.status}`);
+      setDossier(json.dossier);
+    } catch (err) {
+      setDossierError(err instanceof Error ? err.message : '同步 8 源个股情报失败');
+    } finally {
+      setDossierSyncing(false);
+    }
+  }, [activeSymbol]);
+
   if (loading && !diagnosis) {
     return (
       <div className="rounded-lg border border-slate-200 bg-white p-8 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
@@ -69,17 +153,41 @@ export const StockPredictiveCockpit: React.FC<StockPredictiveCockpitProps> = ({
   const val = diagnosis.valuationAnchor;
   const scenarios = diagnosis.predictiveScenarios;
 
-  // Build compact SVG Price Corridor scale from deterministic scenarios
   const bearSc = scenarios.find((s) => s.id === 'BEAR_INVALIDATION');
   const bullSc = scenarios.find((s) => s.id === 'BULL_BREAKOUT');
   const baseSc = scenarios.find((s) => s.id === 'BASE_CONSOLIDATION');
   const curP = diagnosis.currentPrice;
+
+  const entryNum = Number(simEntry);
+  const stopNum = Number(simStop);
+  const targetNum = Number(simTarget);
+  const simValid =
+    Number.isFinite(entryNum) &&
+    Number.isFinite(stopNum) &&
+    Number.isFinite(targetNum) &&
+    entryNum > 0 &&
+    stopNum > 0 &&
+    targetNum > 0;
+  const riskPct = simValid ? ((entryNum - stopNum) / entryNum) * 100 : null;
+  const rewardPct = simValid ? ((targetNum - entryNum) / entryNum) * 100 : null;
+  const rrRatio =
+    riskPct !== null && rewardPct !== null && riskPct > 0.05 ? rewardPct / riskPct : null;
+  const breakevenWinRatePct = rrRatio !== null && rrRatio > 0 ? (1 / (1 + rrRatio)) * 100 : null;
+  const singleCapPct = sec.singleStockCapPct ?? 15;
+  // Risk-budgeted suggested position: limit single-trade drawdown to <= 1.2% of total NAV, capped by 2026 dual-feedback singleCapPct
+  const suggestedPosPct =
+    riskPct !== null && riskPct > 0.2
+      ? Math.min(singleCapPct, Math.max(2, Math.round((1.2 / (riskPct / 100)) * 10) / 10))
+      : null;
 
   const corridorPoints = [
     bearSc?.invalidationPrice,
     bearSc?.targetPriceLow,
     baseSc?.targetPriceLow,
     curP,
+    tech?.vwap20,
+    simValid ? stopNum : null,
+    simValid ? targetNum : null,
     baseSc?.targetPriceHigh,
     bullSc?.targetPriceHigh,
   ].filter((x): x is number => typeof x === 'number' && Number.isFinite(x) && x > 0);
@@ -91,6 +199,10 @@ export const StockPredictiveCockpit: React.FC<StockPredictiveCockpitProps> = ({
     const ratio = (price - minScale) / (maxScale - minScale);
     return Math.max(24, Math.min(576, 24 + ratio * 552));
   };
+
+  const activeScenarioId = hoveredScenarioId ?? selectedScenarioId;
+  const inspectedScenario = scenarios.find((s) => s.id === activeScenarioId) ?? null;
+  const selectedDim = diagnosis.dimensions.find((d) => d.id === selectedDimId) ?? null;
 
   return (
     <div className="space-y-4">
@@ -128,7 +240,7 @@ export const StockPredictiveCockpit: React.FC<StockPredictiveCockpitProps> = ({
                 className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-slate-900 px-3 py-2 text-xs font-medium text-white hover:bg-slate-800 dark:bg-sky-600 dark:hover:bg-sky-500"
               >
                 <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>DeepSeek 360° 前瞻预测</span>
+                <span>DeepSeek 买方投委会推演</span>
                 <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             )}
@@ -164,41 +276,104 @@ export const StockPredictiveCockpit: React.FC<StockPredictiveCockpitProps> = ({
           </div>
         </div>
 
-        {/* 5-Dimension Scorecard Row */}
+        {/* Interactive 5-Dimension Scorecard Row */}
         <div className="mt-4 grid grid-cols-1 gap-2.5 border-t border-slate-100 pt-4 dark:border-slate-800 sm:grid-cols-2 xl:grid-cols-5">
-          {diagnosis.dimensions.map((dim) => (
-            <div
-              key={dim.id}
-              className="rounded-md border border-slate-200 bg-slate-50/60 p-3 dark:border-slate-800 dark:bg-slate-950/60"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
-                  {dim.label}
-                </span>
-                <span className="font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                  {dim.score !== null ? dim.score : '--'}
-                </span>
-              </div>
-              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
-                <div
-                  className={`h-full rounded-full ${scoreBarColor(dim.score)}`}
-                  style={{ width: `${dim.score ?? 0}%` }}
-                />
-              </div>
-              <div className="mt-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
-                {dim.verdict}
-              </div>
-              <p className="mt-0.5 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
-                {dim.detail}
-              </p>
-            </div>
-          ))}
+          {diagnosis.dimensions.map((dim) => {
+            const isSelected = selectedDimId === dim.id;
+            return (
+              <button
+                key={dim.id}
+                type="button"
+                onClick={() => setSelectedDimId(isSelected ? null : dim.id)}
+                className={`rounded-md border p-3 text-left transition-colors ${
+                  isSelected
+                    ? 'border-sky-500 bg-sky-50/60 dark:border-sky-500 dark:bg-sky-950/30'
+                    : 'border-slate-200 bg-slate-50/60 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-950/60 dark:hover:border-slate-700'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                    {dim.label}
+                  </span>
+                  <span className="font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                    {dim.score !== null ? dim.score : '--'}
+                  </span>
+                </div>
+                <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                  <div
+                    className={`h-full rounded-full ${scoreBarColor(dim.score)}`}
+                    style={{ width: `${dim.score ?? 0}%` }}
+                  />
+                </div>
+                <div className="mt-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  {dim.verdict}
+                </div>
+                <p className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+                  {dim.detail}
+                </p>
+              </button>
+            );
+          })}
         </div>
+
+        {/* Interactive Dimension Detail Drawer */}
+        {selectedDim && (
+          <div className="mt-3 flex flex-col gap-2 rounded-md border border-sky-200/80 bg-sky-50/40 px-3.5 py-2.5 text-xs dark:border-sky-900/60 dark:bg-sky-950/20 sm:flex-row sm:items-center sm:justify-between">
+            <div className="space-y-0.5">
+              <div className="font-semibold text-slate-900 dark:text-slate-100">
+                维度深拆 · {selectedDim.label}（{selectedDim.score ?? '--'}/100 · {selectedDim.verdict}）
+              </div>
+              <div className="text-[11px] leading-relaxed text-slate-700 dark:text-slate-300">
+                {selectedDim.detail}
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              {selectedDim.id === 'VALUATION_FUNDAMENTAL' && onNavigateToQuant && (
+                <button
+                  type="button"
+                  onClick={() => onNavigateToQuant(diagnosis.symbol)}
+                  className="whitespace-nowrap rounded border border-sky-300 bg-white px-2.5 py-1 text-[11px] font-medium text-sky-700 hover:bg-sky-50 dark:border-sky-800 dark:bg-slate-900 dark:text-sky-300"
+                >
+                  打开三表与 DCF 敏感性矩阵
+                </button>
+              )}
+              {selectedDim.id === 'SECTOR_MARKET' && onNavigateToMarketSector && sec.industry !== '未分类' && (
+                <button
+                  type="button"
+                  onClick={() => onNavigateToMarketSector(sec.industry)}
+                  className="whitespace-nowrap rounded border border-sky-300 bg-white px-2.5 py-1 text-[11px] font-medium text-sky-700 hover:bg-sky-50 dark:border-sky-800 dark:bg-slate-900 dark:text-sky-300"
+                >
+                  进入 {sec.industry} 板块龙虎深拆
+                </button>
+              )}
+              {(selectedDim.id === 'CATALYST_RISK' || selectedDim.id === 'TECHNICAL' || selectedDim.id === 'CHIP_VOLUME') &&
+                onNavigateToStockForecast && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigateToStockForecast(diagnosis.symbol)}
+                    className="whitespace-nowrap rounded border border-sky-300 bg-white px-2.5 py-1 text-[11px] font-medium text-sky-700 hover:bg-sky-50 dark:border-sky-800 dark:bg-slate-900 dark:text-sky-300"
+                  >
+                    进入 DeepSeek 买方推演核查
+                  </button>
+                )}
+            </div>
+          </div>
+        )}
       </section>
 
-      {/* 2. Middle 2-Column Technical/Chips + Sector/Valuation Grid */}
+      {/* 2. Embedded 8-Channel Real Intelligence Dossier & Buy-Side Cross-Signal Matrix */}
+      <StockIntelDossierPanel
+        symbol={diagnosis.symbol}
+        dossier={dossier}
+        loading={dossierLoading}
+        syncing={dossierSyncing}
+        error={dossierError}
+        onSync={() => void handleSyncDossier()}
+      />
+
+      {/* 3. Middle 2-Column Technical/Chips + Sector/Valuation Grid */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        {/* Left: Technicals + Chip VWAP + Support/Resistance Ladder */}
+        {/* Left: Technicals + Chip VWAP + Click-to-Snap Support/Resistance Ladder */}
         <section className="space-y-3 rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900 lg:col-span-7">
           <div className="flex items-center justify-between border-b border-slate-100 pb-2.5 dark:border-slate-800">
             <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
@@ -258,21 +433,28 @@ export const StockPredictiveCockpit: React.FC<StockPredictiveCockpitProps> = ({
                 </div>
               </div>
 
-              {/* Support / Resistance Ladder */}
+              {/* Support / Resistance Ladder (Click to snap Stop/Target in R/R Simulator) */}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="rounded-md border border-slate-200 bg-slate-50/40 p-3 dark:border-slate-800 dark:bg-slate-950/40">
-                  <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-                    下方支撑防守梯子（由近及远）
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                      下方支撑防守梯子（点击设为模拟止损）
+                    </span>
                   </div>
-                  <div className="mt-2 space-y-1.5 font-mono text-xs tabular-nums">
+                  <div className="mt-2 space-y-1 font-mono text-xs tabular-nums">
                     {tech.supportLevels.length > 0 ? (
                       tech.supportLevels.map((lv) => (
-                        <div key={lv.label} className="flex items-center justify-between">
+                        <button
+                          key={lv.label}
+                          type="button"
+                          onClick={() => setSimStop(lv.price.toFixed(2))}
+                          className="flex w-full items-center justify-between rounded px-1.5 py-1 text-left transition-colors hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                        >
                           <span className="font-sans text-slate-600 dark:text-slate-400">{lv.label}</span>
                           <span className="font-semibold text-slate-900 dark:text-slate-100">
                             ¥{lv.price.toFixed(2)}
                           </span>
-                        </div>
+                        </button>
                       ))
                     ) : (
                       <div className="font-sans text-[11px] text-slate-400">现价处于区间低位，警惕破位寻底</div>
@@ -281,18 +463,25 @@ export const StockPredictiveCockpit: React.FC<StockPredictiveCockpitProps> = ({
                 </div>
 
                 <div className="rounded-md border border-slate-200 bg-slate-50/40 p-3 dark:border-slate-800 dark:bg-slate-950/40">
-                  <div className="text-[11px] font-semibold text-rose-700 dark:text-rose-400">
-                    上方压力突破梯子（由近及远）
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-rose-700 dark:text-rose-400">
+                      上方压力突破梯子（点击设为模拟目标）
+                    </span>
                   </div>
-                  <div className="mt-2 space-y-1.5 font-mono text-xs tabular-nums">
+                  <div className="mt-2 space-y-1 font-mono text-xs tabular-nums">
                     {tech.resistanceLevels.length > 0 ? (
                       tech.resistanceLevels.map((lv) => (
-                        <div key={lv.label} className="flex items-center justify-between">
+                        <button
+                          key={lv.label}
+                          type="button"
+                          onClick={() => setSimTarget(lv.price.toFixed(2))}
+                          className="flex w-full items-center justify-between rounded px-1.5 py-1 text-left transition-colors hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                        >
                           <span className="font-sans text-slate-600 dark:text-slate-400">{lv.label}</span>
                           <span className="font-semibold text-slate-900 dark:text-slate-100">
                             ¥{lv.price.toFixed(2)}
                           </span>
-                        </div>
+                        </button>
                       ))
                     ) : (
                       <div className="font-sans text-[11px] text-slate-400">现价创近期新高，上方无明显历史套牢压制</div>
@@ -408,35 +597,38 @@ export const StockPredictiveCockpit: React.FC<StockPredictiveCockpitProps> = ({
         </section>
       </div>
 
-      {/* 3. Deterministic 1-5 Trading Day 3-Scenario Price Corridor */}
+      {/* 4. Interactive 1-5 Trading Day 3-Scenario Price Corridor & Live R/R Simulator */}
       <section className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5 dark:border-slate-800">
           <div className="flex items-center gap-2">
             <Target className="h-4 w-4 text-sky-600 dark:text-sky-400" aria-hidden="true" />
             <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-              确定性 1–5 交易日三情景价格走廊（基于 ATR14 波动率与真实支撑/压力位推算，非主观拍脑袋）
+              交互式 1–5 交易日三情景价格走廊 &amp; 盈亏比沙盘（悬停/点击情景带与价位点联动）
             </h3>
           </div>
           <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-            参考现价 {fmtPrice(curP)}
+            {inspectedScenario
+              ? `聚焦：${inspectedScenario.label} (¥${inspectedScenario.targetPriceLow.toFixed(2)} ~ ¥${inspectedScenario.targetPriceHigh.toFixed(2)})`
+              : `参考现价 ${fmtPrice(curP)}`}
           </span>
         </div>
 
-        {/* SVG Corridor Visual Ruler */}
+        {/* Interactive SVG Corridor Visual Ruler */}
         {curP !== null && scenarios.length > 0 && (
           <div className="mt-3 w-full">
             <svg
-              viewBox="0 0 600 68"
-              className="h-auto w-full"
+              viewBox="0 0 600 86"
+              className="h-auto w-full select-none"
               role="img"
-              aria-label="1至5交易日三情景价格走廊标尺"
+              aria-label="1至5交易日三情景价格走廊交互标尺"
+              onMouseLeave={() => setHoveredScenarioId(null)}
             >
               {/* Base track */}
               <line
                 x1="24"
-                y1="34"
+                y1="42"
                 x2="576"
-                y2="34"
+                y2="42"
                 stroke="currentColor"
                 className="text-slate-200 dark:text-slate-800"
                 strokeWidth="6"
@@ -444,84 +636,150 @@ export const StockPredictiveCockpit: React.FC<StockPredictiveCockpitProps> = ({
               />
               {/* Bear band */}
               {bearSc && (
-                <line
-                  x1={scaleX(bearSc.targetPriceLow)}
-                  y1="34"
-                  x2={scaleX(bearSc.targetPriceHigh)}
-                  y2="34"
-                  stroke="#10b981"
-                  strokeWidth="8"
-                  strokeLinecap="round"
-                  opacity="0.7"
-                />
+                <g
+                  className="cursor-pointer"
+                  onMouseEnter={() => setHoveredScenarioId(bearSc.id)}
+                  onClick={() =>
+                    setSelectedScenarioId((prev) => (prev === bearSc.id ? null : bearSc.id))
+                  }
+                >
+                  <line
+                    x1={scaleX(bearSc.targetPriceLow)}
+                    y1="42"
+                    x2={scaleX(bearSc.targetPriceHigh)}
+                    y2="42"
+                    stroke="#10b981"
+                    strokeWidth={activeScenarioId === bearSc.id ? 12 : 8}
+                    strokeLinecap="round"
+                    opacity={activeScenarioId && activeScenarioId !== bearSc.id ? 0.35 : 0.85}
+                  />
+                </g>
               )}
               {/* Base band */}
               {baseSc && (
-                <line
-                  x1={scaleX(baseSc.targetPriceLow)}
-                  y1="34"
-                  x2={scaleX(baseSc.targetPriceHigh)}
-                  y2="34"
-                  stroke="#0284c7"
-                  strokeWidth="8"
-                  strokeLinecap="round"
-                  opacity="0.7"
-                />
+                <g
+                  className="cursor-pointer"
+                  onMouseEnter={() => setHoveredScenarioId(baseSc.id)}
+                  onClick={() =>
+                    setSelectedScenarioId((prev) => (prev === baseSc.id ? null : baseSc.id))
+                  }
+                >
+                  <line
+                    x1={scaleX(baseSc.targetPriceLow)}
+                    y1="42"
+                    x2={scaleX(baseSc.targetPriceHigh)}
+                    y2="42"
+                    stroke="#0284c7"
+                    strokeWidth={activeScenarioId === baseSc.id ? 12 : 8}
+                    strokeLinecap="round"
+                    opacity={activeScenarioId && activeScenarioId !== baseSc.id ? 0.35 : 0.85}
+                  />
+                </g>
               )}
               {/* Bull band */}
               {bullSc && (
-                <line
-                  x1={scaleX(bullSc.targetPriceLow)}
-                  y1="34"
-                  x2={scaleX(bullSc.targetPriceHigh)}
-                  y2="34"
-                  stroke="#e11d48"
-                  strokeWidth="8"
-                  strokeLinecap="round"
-                  opacity="0.75"
-                />
-              )}
-              {/* Bear Low label */}
-              {bearSc && (
-                <g transform={`translate(${scaleX(bearSc.targetPriceLow)}, 34)`}>
-                  <circle r="4" fill="#059669" />
-                  <text y="22" textAnchor="middle" className="fill-emerald-700 font-mono text-[10px] dark:fill-emerald-400">
-                    悲观 ¥{bearSc.targetPriceLow.toFixed(2)}
-                  </text>
+                <g
+                  className="cursor-pointer"
+                  onMouseEnter={() => setHoveredScenarioId(bullSc.id)}
+                  onClick={() =>
+                    setSelectedScenarioId((prev) => (prev === bullSc.id ? null : bullSc.id))
+                  }
+                >
+                  <line
+                    x1={scaleX(bullSc.targetPriceLow)}
+                    y1="42"
+                    x2={scaleX(bullSc.targetPriceHigh)}
+                    y2="42"
+                    stroke="#e11d48"
+                    strokeWidth={activeScenarioId === bullSc.id ? 12 : 8}
+                    strokeLinecap="round"
+                    opacity={activeScenarioId && activeScenarioId !== bullSc.id ? 0.35 : 0.9}
+                  />
                 </g>
               )}
+
+              {/* Simulated Stop & Target Dashed Markers */}
+              {simValid && (
+                <>
+                  <g transform={`translate(${scaleX(stopNum)}, 42)`}>
+                    <line y1="-16" y2="16" stroke="#059669" strokeWidth="1.5" strokeDasharray="3 2" />
+                    <text y="32" textAnchor="middle" className="fill-emerald-700 font-mono text-[9.5px] font-semibold dark:fill-emerald-400">
+                      止损 ¥{stopNum.toFixed(2)}
+                    </text>
+                  </g>
+                  <g transform={`translate(${scaleX(targetNum)}, 42)`}>
+                    <line y1="-16" y2="16" stroke="#e11d48" strokeWidth="1.5" strokeDasharray="3 2" />
+                    <text y="32" textAnchor="middle" className="fill-rose-700 font-mono text-[9.5px] font-semibold dark:fill-rose-400">
+                      目标 ¥{targetNum.toFixed(2)}
+                    </text>
+                  </g>
+                </>
+              )}
+
+              {/* VWAP20 Marker */}
+              {tech?.vwap20 && (
+                <g
+                  transform={`translate(${scaleX(tech.vwap20)}, 42)`}
+                  className="cursor-pointer"
+                  onClick={() => setSimEntry(tech.vwap20!.toFixed(2))}
+                >
+                  <polygon points="0,-7 5,0 0,7 -5,0" fill="#d97706" />
+                  <title>{`点击将 20日筹码均价 VWAP ¥${tech.vwap20.toFixed(2)} 设为模拟介入价`}</title>
+                </g>
+              )}
+
               {/* Current Price Marker */}
-              <g transform={`translate(${scaleX(curP)}, 34)`}>
+              <g
+                transform={`translate(${scaleX(curP)}, 42)`}
+                className="cursor-pointer"
+                onClick={() => setSimEntry(curP.toFixed(2))}
+              >
                 <circle r="5.5" fill="#0f172a" stroke="#ffffff" strokeWidth="2" />
-                <text y="-14" textAnchor="middle" className="fill-slate-900 font-mono text-[11px] font-bold dark:fill-slate-100">
+                <text y="-16" textAnchor="middle" className="fill-slate-900 font-mono text-[11px] font-bold dark:fill-slate-100">
                   现价 ¥{curP.toFixed(2)}
                 </text>
               </g>
-              {/* Bull High label */}
-              {bullSc && (
-                <g transform={`translate(${scaleX(bullSc.targetPriceHigh)}, 34)`}>
-                  <circle r="4" fill="#e11d48" />
-                  <text y="22" textAnchor="middle" className="fill-rose-700 font-mono text-[10px] dark:fill-rose-400">
-                    突破 ¥{bullSc.targetPriceHigh.toFixed(2)}
-                  </text>
-                </g>
-              )}
             </svg>
           </div>
         )}
 
-        {/* 3 Scenario Cards */}
+        {/* 3 Scenario Cards (Linked with Corridor Hover/Click) */}
         {scenarios.length > 0 ? (
           <div className="mt-2 grid grid-cols-1 gap-3 md:grid-cols-3">
             {scenarios.map((sc) => {
+              const isHighlighted = activeScenarioId === sc.id;
               const toneBorder =
                 sc.id === 'BULL_BREAKOUT'
-                  ? 'border-rose-200 bg-rose-50/40 dark:border-rose-900/50 dark:bg-rose-950/20'
+                  ? isHighlighted
+                    ? 'border-rose-500 bg-rose-50/70 dark:border-rose-500 dark:bg-rose-950/35'
+                    : 'border-rose-200 bg-rose-50/40 dark:border-rose-900/50 dark:bg-rose-950/20'
                   : sc.id === 'BEAR_INVALIDATION'
-                    ? 'border-emerald-200 bg-emerald-50/40 dark:border-emerald-900/50 dark:bg-emerald-950/20'
-                    : 'border-sky-200 bg-sky-50/40 dark:border-sky-900/50 dark:bg-sky-950/20';
+                    ? isHighlighted
+                      ? 'border-emerald-500 bg-emerald-50/70 dark:border-emerald-500 dark:bg-emerald-950/35'
+                      : 'border-emerald-200 bg-emerald-50/40 dark:border-emerald-900/50 dark:bg-emerald-950/20'
+                    : isHighlighted
+                      ? 'border-sky-500 bg-sky-50/70 dark:border-sky-500 dark:bg-sky-950/35'
+                      : 'border-sky-200 bg-sky-50/40 dark:border-sky-900/50 dark:bg-sky-950/20';
               return (
-                <div key={sc.id} className={`rounded-md border p-3.5 text-xs ${toneBorder}`}>
+                <button
+                  key={sc.id}
+                  type="button"
+                  onMouseEnter={() => setHoveredScenarioId(sc.id)}
+                  onMouseLeave={() => setHoveredScenarioId(null)}
+                  onClick={() => {
+                    setSelectedScenarioId((prev) => (prev === sc.id ? null : sc.id));
+                    if (sc.id === 'BULL_BREAKOUT') {
+                      setSimTarget(sc.targetPriceHigh.toFixed(2));
+                      setSimStop(sc.invalidationPrice.toFixed(2));
+                    } else if (sc.id === 'BEAR_INVALIDATION') {
+                      setSimStop(sc.targetPriceLow.toFixed(2));
+                    } else {
+                      setSimTarget(sc.targetPriceHigh.toFixed(2));
+                      setSimStop(sc.invalidationPrice.toFixed(2));
+                    }
+                  }}
+                  className={`rounded-md border p-3.5 text-left text-xs transition-colors ${toneBorder}`}
+                >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold text-slate-900 dark:text-slate-100">
                       {sc.label}
@@ -550,7 +808,7 @@ export const StockPredictiveCockpit: React.FC<StockPredictiveCockpitProps> = ({
                       {sc.volumeConfirmationRule}
                     </div>
                   </div>
-                </div>
+                </button>
               );
             })}
           </div>
@@ -559,9 +817,133 @@ export const StockPredictiveCockpit: React.FC<StockPredictiveCockpitProps> = ({
             日 K 线样本不足，暂无法推算确定性 ATR 波动走廊。
           </div>
         )}
+
+        {/* Interactive Read-Only Trade Plan R/R & Position Budget Simulator */}
+        {curP !== null && (
+          <div className="mt-4 rounded-md border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                <SlidersHorizontal className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+                <span>交易计划盈亏比 &amp; 2026 双环仓位沙盘（只读测算，不触发任何委托）</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                <button
+                  type="button"
+                  onClick={() => setSimEntry(curP.toFixed(2))}
+                  className="rounded border border-slate-300 bg-white px-2 py-0.5 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                >
+                  介入=现价
+                </button>
+                {tech?.vwap20 && (
+                  <button
+                    type="button"
+                    onClick={() => setSimEntry(tech.vwap20!.toFixed(2))}
+                    className="rounded border border-slate-300 bg-white px-2 py-0.5 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                  >
+                    介入=VWAP20
+                  </button>
+                )}
+                {tech?.supportLevels[0] && (
+                  <button
+                    type="button"
+                    onClick={() => setSimStop(tech.supportLevels[0].price.toFixed(2))}
+                    className="rounded border border-emerald-300 bg-white px-2 py-0.5 text-emerald-700 hover:bg-emerald-50 dark:border-emerald-800 dark:bg-slate-900 dark:text-emerald-400"
+                  >
+                    止损=第一支撑
+                  </button>
+                )}
+                {bullSc && (
+                  <button
+                    type="button"
+                    onClick={() => setSimTarget(bullSc.targetPriceHigh.toFixed(2))}
+                    className="rounded border border-rose-300 bg-white px-2 py-0.5 text-rose-700 hover:bg-rose-50 dark:border-rose-800 dark:bg-slate-900 dark:text-rose-400"
+                  >
+                    目标=突破上沿
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-12">
+              <div className="grid grid-cols-3 gap-2 lg:col-span-5">
+                <label className="text-[11px] text-slate-600 dark:text-slate-400">
+                  <span>计划介入价 (¥)</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={simEntry}
+                    onChange={(e) => setSimEntry(e.target.value)}
+                    className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                  />
+                </label>
+                <label className="text-[11px] text-emerald-700 dark:text-emerald-400">
+                  <span>失效止损价 (¥)</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={simStop}
+                    onChange={(e) => setSimStop(e.target.value)}
+                    className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                  />
+                </label>
+                <label className="text-[11px] text-rose-700 dark:text-rose-400">
+                  <span>预期目标价 (¥)</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={simTarget}
+                    onChange={(e) => setSimTarget(e.target.value)}
+                    className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 font-mono text-xs tabular-nums sm:grid-cols-4 lg:col-span-7">
+                <div className="rounded border border-slate-200 bg-white px-2.5 py-1.5 dark:border-slate-800 dark:bg-slate-900">
+                  <div className="font-sans text-[10px] text-slate-500 dark:text-slate-400">潜在盈亏比</div>
+                  <div
+                    className={`mt-0.5 text-sm font-bold ${
+                      rrRatio !== null && rrRatio >= 2
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : rrRatio !== null && rrRatio >= 1.2
+                          ? 'text-sky-700 dark:text-sky-400'
+                          : 'text-amber-600 dark:text-amber-400'
+                    }`}
+                  >
+                    {rrRatio !== null ? `${rrRatio.toFixed(2)} : 1` : '需止损<介入'}
+                  </div>
+                </div>
+                <div className="rounded border border-slate-200 bg-white px-2.5 py-1.5 dark:border-slate-800 dark:bg-slate-900">
+                  <div className="font-sans text-[10px] text-slate-500 dark:text-slate-400">上行 / 止损幅度</div>
+                  <div className="mt-0.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    <span className="text-rose-600 dark:text-rose-400">
+                      {rewardPct !== null ? `+${rewardPct.toFixed(1)}%` : '--'}
+                    </span>
+                    <span className="mx-1 text-slate-400">/</span>
+                    <span className="text-emerald-700 dark:text-emerald-400">
+                      {riskPct !== null ? `-${riskPct.toFixed(1)}%` : '--'}
+                    </span>
+                  </div>
+                </div>
+                <div className="rounded border border-slate-200 bg-white px-2.5 py-1.5 dark:border-slate-800 dark:bg-slate-900">
+                  <div className="font-sans text-[10px] text-slate-500 dark:text-slate-400">盈亏平衡胜率</div>
+                  <div className="mt-0.5 text-sm font-bold text-slate-900 dark:text-slate-100">
+                    {breakevenWinRatePct !== null ? `${breakevenWinRatePct.toFixed(0)}%` : '--'}
+                  </div>
+                </div>
+                <div className="rounded border border-slate-200 bg-white px-2.5 py-1.5 dark:border-slate-800 dark:bg-slate-900">
+                  <div className="font-sans text-[10px] text-slate-500 dark:text-slate-400">风险预算建议仓</div>
+                  <div className="mt-0.5 text-sm font-bold text-sky-700 dark:text-sky-400">
+                    {suggestedPosPct !== null ? `≤ ${suggestedPosPct.toFixed(1)}%` : '--'}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
       </section>
 
-      {/* 4. Collapsible Checklist, Risk Redlines & Data Coverage */}
+      {/* 5. Collapsible Checklist, Risk Redlines & Data Coverage */}
       <details className="group rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
         <summary className="flex cursor-pointer list-none items-center justify-between px-4 py-3 text-xs font-semibold text-slate-800 dark:text-slate-200">
           <div className="flex items-center gap-2">
