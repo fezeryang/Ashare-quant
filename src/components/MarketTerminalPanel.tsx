@@ -96,6 +96,7 @@ interface MarketTerminalPanelProps {
   requestNonce?: number;
   tushareConfigured?: boolean;
   onSymbolChange?: (symbol: string) => void;
+  onNavigateToStockResearch?: (symbol: string) => void;
   onNavigateToIntelligence?: (context: TerminalResearchContext) => void;
   onNavigateToStockForecast?: (symbol: string) => void;
   onNavigateToMarketSector?: (sector?: string) => void;
@@ -109,6 +110,7 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
   requestNonce = 0,
   tushareConfigured = false,
   onSymbolChange,
+  onNavigateToStockResearch,
   onNavigateToIntelligence,
   onNavigateToStockForecast,
   onNavigateToMarketSector,
@@ -1083,20 +1085,20 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
       : null;
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col gap-3 border-b border-slate-200 pb-5 dark:border-slate-800 lg:flex-row lg:items-end lg:justify-between">
+    <div className="space-y-4 sm:space-y-6">
+      <div className="flex flex-col gap-3 border-b border-slate-200 pb-4 dark:border-slate-800 sm:pb-5 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+          <p className="text-xs font-medium leading-relaxed text-slate-500 dark:text-slate-400">
             真实行情终端 · SQLite 本地持久化 · 市场状态：{sessionLabel || 'Asia/Shanghai'}
           </p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+          <h1 className="mt-1 text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100 sm:text-2xl">
             A 股行情终端与市场回放工作区
           </h1>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <StockSearchBar
-            className="w-72 sm:w-80"
+            className="w-full sm:w-80"
             selectedSymbol={selectedSymbol}
             ariaLabel="搜索任意 A 股并查看行情与 K 线"
             placeholder="搜代码 / 名称 / 拼音 (如 海康威视、002415、byd)"
@@ -1107,7 +1109,7 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
             type="button"
             disabled={loading}
             onClick={() => void syncMarket(selectedSymbol, timeframe, adjustment)}
-            className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-800 disabled:opacity-60 dark:bg-sky-600 dark:hover:bg-sky-500"
+            className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-800 disabled:opacity-60 dark:bg-sky-600 dark:hover:bg-sky-500 sm:min-h-0 sm:w-auto"
           >
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
             <span>{loading ? '同步中...' : '同步真实行情'}</span>
@@ -1132,7 +1134,7 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
       {/* Workspace Presets Toolbar */}
       <section
         aria-label="终端工作区预设"
-        className="flex flex-col gap-2.5 rounded-lg border border-slate-200 bg-white px-4 py-2.5 dark:border-slate-800 dark:bg-slate-900 lg:flex-row lg:items-center lg:justify-between"
+        className="flex flex-col gap-2.5 rounded-lg border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900 sm:px-4 sm:py-2.5 lg:flex-row lg:items-center lg:justify-between"
       >
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="font-medium text-slate-700 dark:text-slate-300">工作区预设：</span>
@@ -1147,7 +1149,7 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => handleLoadWorkspace(ws)}
-                  className="px-2.5 py-1 font-medium text-slate-700 hover:text-sky-700 dark:text-slate-200 dark:hover:text-sky-300"
+                  className="min-h-[36px] px-2.5 py-1 font-medium text-slate-700 hover:text-sky-700 dark:text-slate-200 dark:hover:text-sky-300 sm:min-h-0"
                   title={`${ws.symbol} · ${ws.timeframe} · ${ws.adjustment}`}
                 >
                   {ws.name}
@@ -1156,16 +1158,16 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
                   type="button"
                   onClick={() => void handleDeleteWorkspace(ws.id)}
                   aria-label={`删除工作区 ${ws.name}`}
-                  className="border-l border-slate-200 px-1.5 py-1 text-slate-400 hover:text-rose-600 dark:border-slate-700 dark:hover:text-rose-400"
+                  className="min-h-[36px] border-l border-slate-200 px-2 py-1 text-slate-400 hover:text-rose-600 dark:border-slate-700 dark:hover:text-rose-400 sm:min-h-0 sm:px-1.5"
                 >
-                  <Trash2 className="h-3 w-3" aria-hidden="true" />
+                  <Trash2 className="h-3.5 w-3.5 sm:h-3 sm:w-3" aria-hidden="true" />
                 </button>
               </div>
             ))
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex w-full items-center gap-2 lg:w-auto">
           <label htmlFor="workspace-name-input" className="sr-only">
             工作区名称
           </label>
@@ -1175,13 +1177,13 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
             value={workspaceNameInput}
             onChange={(e) => setWorkspaceNameInput(e.target.value)}
             placeholder="输入方案名称（如 茅台周线复权）..."
-            className="w-48 rounded border border-slate-300 bg-slate-50 px-2.5 py-1 text-xs text-slate-900 focus:border-sky-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            className="min-h-[38px] min-w-0 flex-1 rounded border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-sm text-slate-900 focus:border-sky-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 sm:min-h-0 sm:w-48 sm:flex-none sm:py-1 sm:text-xs"
           />
           <button
             type="button"
             disabled={savingWorkspace}
             onClick={() => void handleSaveWorkspace()}
-            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 sm:min-h-0 sm:px-2.5 sm:py-1"
           >
             <BookmarkPlus className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{savingWorkspace ? '保存中...' : '保存当前布局'}</span>
@@ -1394,10 +1396,10 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
         </section>
       )}
 
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
-        {/* Left Watchlist & Universe Panel */}
-        <aside className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 xl:col-span-3">
-          <div className="border-b border-slate-200 p-4 dark:border-slate-800">
+      <div className="grid grid-cols-1 gap-4 sm:gap-6 xl:grid-cols-12">
+        {/* Watchlist & Universe Panel (placed below K-line on small screens so chart is visible immediately) */}
+        <aside className="order-2 rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 xl:order-1 xl:col-span-3">
+          <div className="border-b border-slate-200 p-3.5 dark:border-slate-800 sm:p-4">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                 全市场检索与自选股
@@ -1417,11 +1419,11 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="搜代码 / 中文名称 / 拼音首字母..."
-              className="mt-3 w-full rounded-md border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs text-slate-900 focus:border-sky-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              className="mt-3 min-h-[40px] w-full rounded-md border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-sky-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 sm:min-h-0 sm:py-1.5 sm:text-xs"
             />
             {!searchQuery.trim() && (
               <div
-                className="mt-2.5 flex flex-wrap gap-1"
+                className="no-scrollbar mt-2.5 flex flex-nowrap gap-1.5 overflow-x-auto sm:flex-wrap sm:gap-1"
                 role="group"
                 aria-label="按板块或自选股筛选列表"
               >
@@ -1432,7 +1434,7 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
                       key={opt.id}
                       type="button"
                       onClick={() => setBoardFilter(opt.id)}
-                      className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                      className={`min-h-[34px] shrink-0 rounded px-2.5 py-1 text-xs font-medium transition-colors sm:min-h-0 sm:px-2 sm:py-0.5 sm:text-[11px] ${
                         active
                           ? 'bg-slate-900 text-white dark:bg-sky-600 dark:text-white'
                           : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
@@ -1449,7 +1451,7 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
                 type="button"
                 disabled={syncingDirectory}
                 onClick={() => void handleSyncTushareDirectory()}
-                className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded border border-slate-300 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                className="mt-2 inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 sm:min-h-0 sm:py-1 sm:text-[11px]"
               >
                 <RefreshCw
                   className={`h-3 w-3 ${syncingDirectory ? 'animate-spin' : ''}`}
@@ -1460,7 +1462,7 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
             )}
           </div>
 
-          <div className="max-h-[620px] divide-y divide-slate-100 overflow-y-auto dark:divide-slate-800">
+          <div className="max-h-[400px] divide-y divide-slate-100 overflow-y-auto dark:divide-slate-800 xl:max-h-[620px]">
             {sidebarSearching && (
               <div className="px-4 py-3 text-xs text-slate-500 dark:text-slate-400">
                 正在检索全 A 股实时码表...
@@ -1537,9 +1539,9 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
         </aside>
 
         {/* Right Main Chart + Replay + Announcements */}
-        <div className="space-y-6 xl:col-span-9">
+        <div className="order-1 space-y-4 sm:space-y-6 xl:order-2 xl:col-span-9">
           {/* Quote Strip */}
-          <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+          <section className="rounded-lg border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900 sm:p-5">
             <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
               <div>
                 <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
@@ -1569,8 +1571,8 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
                   <span aria-hidden="true">·</span>
                   <span className="font-mono">{snap?.origin ?? 'UNAVAILABLE'}</span>
                 </div>
-                <div className="mt-2 flex flex-wrap items-baseline gap-4">
-                  <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
+                <div className="mt-2 flex flex-wrap items-baseline gap-3 sm:gap-4">
+                  <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100 sm:text-xl">
                     {snap?.name || activeInstrument?.name || selectedSymbol}
                   </h2>
                   <span className="font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-slate-100">
@@ -1591,13 +1593,22 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
                         : `跌 ${snap.changePct.toFixed(2)}%`}
                     </span>
                   )}
-                  {(onNavigateToIntelligence || onNavigateToMarketSector || onNavigateToQuant) && (
+                  {(onNavigateToStockResearch || onNavigateToIntelligence || onNavigateToMarketSector || onNavigateToQuant) && (
                     <div className="flex flex-wrap items-center gap-2">
+                      {onNavigateToStockResearch && (
+                        <button
+                          type="button"
+                          onClick={() => onNavigateToStockResearch(selectedSymbol)}
+                          className="min-h-[36px] rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:border-sky-400 hover:text-sky-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-sky-500 sm:min-h-0"
+                        >
+                          个股深研盘口 →
+                        </button>
+                      )}
                       {onNavigateToMarketSector && activeInstrument?.industry && activeInstrument.industry !== '未分类' && (
                         <button
                           type="button"
                           onClick={() => onNavigateToMarketSector(activeInstrument.industry)}
-                          className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:border-sky-400 hover:text-sky-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-sky-500"
+                          className="min-h-[36px] rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:border-sky-400 hover:text-sky-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-sky-500 sm:min-h-0"
                         >
                           板块分析 ({activeInstrument.industry}) →
                         </button>
@@ -1620,7 +1631,7 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
                               barCount: bundle?.bars.length ?? 0,
                             })
                           }
-                          className="rounded border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-700 transition-colors hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-300 dark:hover:bg-sky-900/60"
+                          className="min-h-[36px] rounded border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-700 transition-colors hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-300 dark:hover:bg-sky-900/60 sm:min-h-0"
                         >
                           DeepSeek 研判 →
                         </button>
@@ -1629,7 +1640,7 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
                         <button
                           type="button"
                           onClick={() => onNavigateToQuant(selectedSymbol)}
-                          className="rounded border border-slate-300 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                          className="min-h-[36px] rounded border border-slate-300 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 sm:min-h-0"
                         >
                           三表 DCF 估值 →
                         </button>
@@ -1649,7 +1660,7 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
                         setTimeframe(tf);
                         void syncMarket(selectedSymbol, tf, adjustment);
                       }}
-                      className={`whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                      className={`min-h-[36px] whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition-colors sm:min-h-0 sm:px-2.5 sm:py-1 ${
                         timeframe === tf
                           ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100'
                           : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
@@ -1669,7 +1680,7 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
                         setAdjustment(adj);
                         void syncMarket(selectedSymbol, timeframe, adj);
                       }}
-                      className={`whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                      className={`min-h-[36px] whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition-colors sm:min-h-0 sm:px-2.5 sm:py-1 ${
                         adjustment === adj
                           ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100'
                           : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
@@ -1680,11 +1691,11 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
                   ))}
                 </div>
 
-                <div className="flex max-w-full flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-950">
+                <div className="no-scrollbar flex max-w-full flex-nowrap items-center gap-1 overflow-x-auto rounded-lg bg-slate-100 p-1 dark:bg-slate-950 sm:flex-wrap">
                   <button
                     type="button"
                     onClick={() => setSubView('chart')}
-                    className={`whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                    className={`min-h-[36px] shrink-0 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition-colors sm:min-h-0 sm:px-2.5 sm:py-1 ${
                       subView === 'chart'
                         ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100'
                         : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
@@ -1700,10 +1711,10 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
                         void loadStockDiagnosis(selectedSymbol, true);
                       }
                     }}
-                    className={`whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                    className={`min-h-[36px] shrink-0 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition-colors sm:min-h-0 sm:px-2.5 sm:py-1 ${
                       subView === 'diagnosis'
                         ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100'
-                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                     }`}
                   >
                     全维诊断与前瞻
@@ -1711,7 +1722,7 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => setSubView('replay')}
-                    className={`whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                    className={`min-h-[36px] shrink-0 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition-colors sm:min-h-0 sm:px-2.5 sm:py-1 ${
                       subView === 'replay'
                         ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100'
                         : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
@@ -1725,7 +1736,7 @@ export const MarketTerminalPanel: React.FC<MarketTerminalPanelProps> = ({
                       setSubView('scanner');
                       if (!scanResult) void runAnomalyScan(false);
                     }}
-                    className={`whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                    className={`min-h-[36px] shrink-0 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition-colors sm:min-h-0 sm:px-2.5 sm:py-1 ${
                       subView === 'scanner'
                         ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100'
                         : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'

@@ -13,8 +13,10 @@ import {
   Target,
 } from 'lucide-react';
 import type {
+  HorizonExpectationProfile,
   StockFullDiagnosisSnapshot,
   StockIntelDossier,
+  TradingHorizon,
 } from '../../domain/types';
 import { StockIntelDossierPanel } from '../intelligence/StockIntelDossierPanel';
 
@@ -39,6 +41,10 @@ function scoreBarColor(score: number | null): string {
 interface StockPredictiveCockpitProps {
   diagnosis: StockFullDiagnosisSnapshot | null;
   loading: boolean;
+  tradingHorizon?: TradingHorizon;
+  horizonProfile?: HorizonExpectationProfile | null;
+  allHorizonProfiles?: HorizonExpectationProfile[];
+  onChangeTradingHorizon?: (horizon: TradingHorizon) => void;
   onRefresh: () => void;
   onNavigateToStockForecast?: (symbol: string) => void;
   onNavigateToQuant?: (symbol: string) => void;
@@ -48,6 +54,10 @@ interface StockPredictiveCockpitProps {
 export const StockPredictiveCockpit: React.FC<StockPredictiveCockpitProps> = ({
   diagnosis,
   loading,
+  tradingHorizon,
+  horizonProfile = null,
+  allHorizonProfiles = [],
+  onChangeTradingHorizon,
   onRefresh,
   onNavigateToStockForecast,
   onNavigateToQuant,
@@ -73,20 +83,30 @@ export const StockPredictiveCockpit: React.FC<StockPredictiveCockpitProps> = ({
   useEffect(() => {
     if (!diagnosis) return;
     const cur = diagnosis.currentPrice;
-    const bear = diagnosis.predictiveScenarios.find((s) => s.id === 'BEAR_INVALIDATION');
-    const bull = diagnosis.predictiveScenarios.find((s) => s.id === 'BULL_BREAKOUT');
+    const activeList =
+      horizonProfile && horizonProfile.scenarios.length > 0
+        ? horizonProfile.scenarios
+        : diagnosis.predictiveScenarios;
+    const bear = activeList.find((s) => s.id === 'BEAR_INVALIDATION');
+    const bull = activeList.find((s) => s.id === 'BULL_BREAKOUT');
     if (cur && cur > 0) {
       setSimEntry(cur.toFixed(2));
       const defaultStop =
-        diagnosis.technicals?.supportLevels[0]?.price ?? bear?.invalidationPrice ?? cur * 0.94;
+        horizonProfile?.suggestedStopPrice ??
+        diagnosis.technicals?.supportLevels[0]?.price ??
+        bear?.invalidationPrice ??
+        cur * 0.94;
       const defaultTarget =
-        bull?.targetPriceHigh ?? diagnosis.technicals?.resistanceLevels[0]?.price ?? cur * 1.09;
+        horizonProfile?.suggestedTargetPrice ??
+        bull?.targetPriceHigh ??
+        diagnosis.technicals?.resistanceLevels[0]?.price ??
+        cur * 1.09;
       setSimStop(Math.max(0.01, defaultStop).toFixed(2));
       setSimTarget(Math.max(cur * 1.01, defaultTarget).toFixed(2));
     }
     setSelectedDimId(diagnosis.dimensions[0]?.id ?? null);
     setSelectedScenarioId(null);
-  }, [diagnosis]);
+  }, [diagnosis, horizonProfile?.horizon]);
 
   useEffect(() => {
     if (!activeSymbol) {
@@ -151,7 +171,16 @@ export const StockPredictiveCockpit: React.FC<StockPredictiveCockpitProps> = ({
   const tech = diagnosis.technicals;
   const sec = diagnosis.sectorStanding;
   const val = diagnosis.valuationAnchor;
-  const scenarios = diagnosis.predictiveScenarios;
+  const scenarios =
+    horizonProfile && horizonProfile.scenarios.length > 0
+      ? horizonProfile.scenarios.map((s) => ({
+          ...s,
+          horizonLabel: horizonProfile.daysLabel,
+        }))
+      : diagnosis.predictiveScenarios.map((s) => ({
+          ...s,
+          probabilityPct: null as number | null,
+        }));
 
   const bearSc = scenarios.find((s) => s.id === 'BEAR_INVALIDATION');
   const bullSc = scenarios.find((s) => s.id === 'BULL_BREAKOUT');
@@ -597,21 +626,122 @@ export const StockPredictiveCockpit: React.FC<StockPredictiveCockpitProps> = ({
         </section>
       </div>
 
-      {/* 4. Interactive 1-5 Trading Day 3-Scenario Price Corridor & Live R/R Simulator */}
+      {/* 4. Horizon-Aware Expectation & Pricing Corridor & Live R/R Simulator */}
       <section className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5 dark:border-slate-800">
           <div className="flex items-center gap-2">
             <Target className="h-4 w-4 text-sky-600 dark:text-sky-400" aria-hidden="true" />
             <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-              交互式 1–5 交易日三情景价格走廊 &amp; 盈亏比沙盘（悬停/点击情景带与价位点联动）
+              {horizonProfile
+                ? `预期与定价走廊 · ${horizonProfile.label}`
+                : '交互式 1–5 交易日三情景价格走廊 & 盈亏比沙盘'}
             </h3>
           </div>
-          <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-            {inspectedScenario
-              ? `聚焦：${inspectedScenario.label} (¥${inspectedScenario.targetPriceLow.toFixed(2)} ~ ¥${inspectedScenario.targetPriceHigh.toFixed(2)})`
-              : `参考现价 ${fmtPrice(curP)}`}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {allHorizonProfiles.length > 0 && onChangeTradingHorizon && (
+              <div className="flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 p-0.5 dark:border-slate-800 dark:bg-slate-950">
+                {allHorizonProfiles.map((hp) => {
+                  const active = (tradingHorizon ?? horizonProfile?.horizon) === hp.horizon;
+                  return (
+                    <button
+                      key={hp.horizon}
+                      type="button"
+                      onClick={() => onChangeTradingHorizon(hp.horizon)}
+                      className={`whitespace-nowrap rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                        active
+                          ? 'bg-slate-900 text-white dark:bg-sky-600'
+                          : 'text-slate-600 hover:bg-slate-200/70 dark:text-slate-300 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      {hp.shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+              {inspectedScenario
+                ? `聚焦：${inspectedScenario.label} (¥${inspectedScenario.targetPriceLow.toFixed(2)} ~ ¥${inspectedScenario.targetPriceHigh.toFixed(2)})`
+                : `参考现价 ${fmtPrice(curP)}`}
+            </span>
+          </div>
         </div>
+
+        {/* Active Horizon Pricing Anchor & Valuation/Technical/Capital Weight Bar */}
+        {horizonProfile && (
+          <div className="mt-3 grid grid-cols-1 gap-3 rounded-md border border-slate-200 bg-slate-50/60 p-3 text-xs dark:border-slate-800 dark:bg-slate-950/50 lg:grid-cols-12">
+            <div className="space-y-1.5 lg:col-span-5">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <span className="font-medium text-slate-700 dark:text-slate-300">
+                  核心定价锚：{horizonProfile.pricingAnchorLabel}
+                </span>
+                <span className="font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                  {fmtPrice(horizonProfile.pricingAnchorPrice)}
+                  {horizonProfile.pricingAnchorVsCurrentPct !== null && (
+                    <span
+                      className={`ml-1.5 text-[11px] ${
+                        horizonProfile.pricingAnchorVsCurrentPct >= 0
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : 'text-emerald-600 dark:text-emerald-400'
+                      }`}
+                    >
+                      ({fmtSignedPct(horizonProfile.pricingAnchorVsCurrentPct, 1)})
+                    </span>
+                  )}
+                </span>
+              </div>
+              <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                {horizonProfile.pricingLogicSummary}
+              </p>
+            </div>
+
+            <div className="space-y-1.5 lg:col-span-4">
+              <div className="flex items-center justify-between font-mono text-[10.5px] tabular-nums text-slate-600 dark:text-slate-300">
+                <span>估值锚 {horizonProfile.valuationWeightPct}%</span>
+                <span>技术趋势 {horizonProfile.technicalWeightPct}%</span>
+                <span>资金筹码 {horizonProfile.capitalWeightPct}%</span>
+              </div>
+              <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                <div className="bg-violet-500" style={{ width: `${horizonProfile.valuationWeightPct}%` }} />
+                <div className="bg-sky-500" style={{ width: `${horizonProfile.technicalWeightPct}%` }} />
+                <div className="bg-rose-500" style={{ width: `${horizonProfile.capitalWeightPct}%` }} />
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[11px] tabular-nums">
+                <span className="text-slate-500">
+                  预期值 EV{' '}
+                  <strong className={horizonProfile.expectedValuePct !== null && horizonProfile.expectedValuePct >= 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}>
+                    {fmtSignedPct(horizonProfile.expectedValuePct, 2)}
+                  </strong>
+                </span>
+                <span className="text-slate-500">
+                  赔率 R/R{' '}
+                  <strong className="text-slate-900 dark:text-slate-100">
+                    {horizonProfile.riskRewardRatio !== null ? `${horizonProfile.riskRewardRatio.toFixed(2)}:1` : '--'}
+                  </strong>
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums lg:col-span-3">
+              {horizonProfile.keyFocusMetrics.map((km) => (
+                <div key={km.label} className="rounded border border-slate-200/80 bg-white px-2 py-1 dark:border-slate-800 dark:bg-slate-900">
+                  <div className="font-sans text-[10px] text-slate-400">{km.label}</div>
+                  <div
+                    className={`font-semibold ${
+                      km.tone === 'up'
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : km.tone === 'down'
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-slate-800 dark:text-slate-200'
+                    }`}
+                  >
+                    {km.value}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Interactive SVG Corridor Visual Ruler */}
         {curP !== null && scenarios.length > 0 && (
@@ -784,11 +914,11 @@ export const StockPredictiveCockpit: React.FC<StockPredictiveCockpitProps> = ({
                     <span className="font-semibold text-slate-900 dark:text-slate-100">
                       {sc.label}
                     </span>
-                    {sc.riskRewardRatio !== null && (
-                      <span className="font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                        盈亏比 {sc.riskRewardRatio.toFixed(2)}:1
-                      </span>
-                    )}
+                    <span className="font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                      {sc.probabilityPct !== null ? `概率 ${sc.probabilityPct}%` : ''}
+                      {sc.probabilityPct !== null && sc.riskRewardRatio !== null ? ' · ' : ''}
+                      {sc.riskRewardRatio !== null ? `R/R ${sc.riskRewardRatio.toFixed(2)}:1` : ''}
+                    </span>
                   </div>
                   <div className="mt-1.5 font-mono text-sm font-bold tabular-nums text-slate-900 dark:text-slate-100">
                     ¥{sc.targetPriceLow.toFixed(2)} ~ ¥{sc.targetPriceHigh.toFixed(2)}
@@ -939,6 +1069,84 @@ export const StockPredictiveCockpit: React.FC<StockPredictiveCockpitProps> = ({
                 </div>
               </div>
             </div>
+          </div>
+        )}
+
+        {/* 4-Horizon Expectation & Pricing Comparison Matrix */}
+        {allHorizonProfiles.length > 0 && (
+          <div className="mt-4 overflow-x-auto border-t border-slate-100 pt-3 dark:border-slate-800">
+            <div className="mb-2 flex items-center justify-between text-xs">
+              <span className="font-semibold text-slate-800 dark:text-slate-200">
+                四周期预期与定价全景对比矩阵（点击行切换分析周期）
+              </span>
+              <span className="font-mono text-[11px] text-slate-400">
+                超短 / 短线 / 中短趋势 / 中线
+              </span>
+            </div>
+            <table className="w-full min-w-[680px] border-collapse text-left font-mono text-[11px] tabular-nums">
+              <thead className="border-b border-slate-200 text-slate-400 dark:border-slate-800">
+                <tr>
+                  <th className="py-1.5 font-sans font-medium">交易周期</th>
+                  <th className="py-1.5 font-sans font-medium">核心定价锚</th>
+                  <th className="py-1.5 text-right font-medium">锚位价</th>
+                  <th className="py-1.5 text-right font-medium">防守低沿</th>
+                  <th className="py-1.5 text-right font-medium">突破高沿</th>
+                  <th className="py-1.5 text-right font-medium">权重(估/技/资)</th>
+                  <th className="py-1.5 text-right font-medium">期望EV</th>
+                  <th className="py-1.5 text-right font-medium">赔率R/R</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                {allHorizonProfiles.map((hp) => {
+                  const bull = hp.scenarios.find((s) => s.id === 'BULL_BREAKOUT');
+                  const bear = hp.scenarios.find((s) => s.id === 'BEAR_INVALIDATION');
+                  const active = (tradingHorizon ?? horizonProfile?.horizon) === hp.horizon;
+                  return (
+                    <tr
+                      key={hp.horizon}
+                      onClick={() => onChangeTradingHorizon?.(hp.horizon)}
+                      className={`cursor-pointer transition-colors ${
+                        active
+                          ? 'bg-sky-50/80 font-semibold dark:bg-sky-950/35'
+                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                      }`}
+                    >
+                      <td className="py-2 font-sans text-slate-900 dark:text-slate-100">
+                        {hp.shortLabel}
+                        <span className="ml-1 font-mono text-[10px] text-slate-400">{hp.daysLabel}</span>
+                      </td>
+                      <td className="py-2 font-sans text-slate-600 dark:text-slate-300">
+                        {hp.pricingAnchorLabel}
+                      </td>
+                      <td className="py-2 text-right text-slate-900 dark:text-slate-100">
+                        {fmtPrice(hp.pricingAnchorPrice)}
+                      </td>
+                      <td className="py-2 text-right text-emerald-600 dark:text-emerald-400">
+                        {bear ? `¥${bear.targetPriceLow.toFixed(2)}` : '—'}
+                      </td>
+                      <td className="py-2 text-right text-rose-600 dark:text-rose-400">
+                        {bull ? `¥${bull.targetPriceHigh.toFixed(2)}` : '—'}
+                      </td>
+                      <td className="py-2 text-right text-slate-500">
+                        {hp.valuationWeightPct}/{hp.technicalWeightPct}/{hp.capitalWeightPct}
+                      </td>
+                      <td
+                        className={`py-2 text-right font-semibold ${
+                          (hp.expectedValuePct ?? 0) >= 0
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : 'text-emerald-600 dark:text-emerald-400'
+                        }`}
+                      >
+                        {fmtSignedPct(hp.expectedValuePct, 2)}
+                      </td>
+                      <td className="py-2 text-right text-slate-800 dark:text-slate-200">
+                        {hp.riskRewardRatio !== null ? `${hp.riskRewardRatio.toFixed(2)}:1` : '—'}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         )}
       </section>

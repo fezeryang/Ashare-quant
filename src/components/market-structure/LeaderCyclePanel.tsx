@@ -814,17 +814,17 @@ export const LeaderCyclePanel: React.FC<LeaderCyclePanelProps> = ({
   };
 
   return (
-    <div className="space-y-6" data-testid="leader-cycle-panel">
+    <div className="space-y-4 sm:space-y-6" data-testid="leader-cycle-panel">
       {errorMsg && (
-        <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50/70 px-4 py-3 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-300">
+        <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50/70 px-3.5 py-2.5 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-300">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
           <span>{errorMsg}</span>
         </div>
       )}
 
       {/* 1. Hero Cycle Stage Stepper & On/Off-Exchange Capital Overview */}
-      <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+      <section className="rounded-lg border border-slate-200 bg-white p-3.5 sm:p-5 dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-col gap-3.5 sm:gap-4 lg:flex-row lg:items-start lg:justify-between">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
               <span>交易日 {snapshot.tradeDate}</span>
@@ -855,12 +855,12 @@ export const LeaderCyclePanel: React.FC<LeaderCyclePanelProps> = ({
             </p>
           </div>
 
-          <div className="flex min-w-0 flex-wrap items-center gap-2 shrink-0">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 lg:shrink-0">
             <button
               type="button"
               onClick={() => void handleSync()}
               disabled={syncing}
-              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+              className="inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 sm:min-h-0 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} aria-hidden="true" />
               <span>{syncing ? '同步实盘周期...' : '同步实盘周期数据'}</span>
@@ -889,7 +889,7 @@ export const LeaderCyclePanel: React.FC<LeaderCyclePanelProps> = ({
               data-testid="leader-cycle-ai-trigger"
               onClick={() => void handleAnalyzeAi()}
               disabled={analyzing || !llmConfigured}
-              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-sky-700 disabled:opacity-50"
+              className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-sky-700 disabled:opacity-50 sm:min-h-0 sm:w-auto"
             >
               {analyzing ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -1134,7 +1134,7 @@ export const LeaderCyclePanel: React.FC<LeaderCyclePanelProps> = ({
       {latestAnalysis && (
         <section
           data-testid="leader-cycle-ai-result"
-          className="rounded-lg border border-sky-200 bg-sky-50/30 p-5 dark:border-sky-900/60 dark:bg-sky-950/20"
+          className="rounded-lg border border-sky-200 bg-sky-50/30 p-3.5 sm:p-5 dark:border-sky-900/60 dark:bg-sky-950/20"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
@@ -1156,7 +1156,7 @@ export const LeaderCyclePanel: React.FC<LeaderCyclePanelProps> = ({
             <button
               type="button"
               onClick={() => setAiReportExpanded((v) => !v)}
-              className="inline-flex items-center gap-1 text-xs text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+              className="inline-flex min-h-[34px] items-center gap-1 rounded px-2 text-xs text-slate-600 hover:text-slate-900 sm:min-h-0 sm:px-0 dark:text-slate-400 dark:hover:text-slate-100"
             >
               <span>{aiReportExpanded ? '收起研判' : '展开研判'}</span>
               {aiReportExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
@@ -1248,25 +1248,25 @@ export const LeaderCyclePanel: React.FC<LeaderCyclePanelProps> = ({
 
       {/* 3. Interactive Multi-Day Historical Cycle Timeline (Up to 15 Trading Days) */}
       {visibleTimeline.length > 0 && (
-        <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+        <section className="rounded-lg border border-slate-200 bg-white p-3.5 sm:p-5 dark:border-slate-800 dark:bg-slate-900">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
             <div>
               <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                 近 {visibleTimeline.length} 日空间连板高度、涨跌停情绪与
                 {timelineBottomMode === 'RATES' ? '封板率/连板晋级率' : '场内外资金'}历史波段
               </h3>
-              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+              <p className="mt-0.5 text-xs sm:text-[11px] text-slate-500 dark:text-slate-400">
                 点击任意历史交易日列，回看当日涨停/炸板/跌停、封板率、连板晋级率、最高标与领涨题材
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               {snapshot.timeline.length > 6 && (
-                <div className="flex items-center rounded-md bg-slate-100 p-0.5 text-[11px] dark:bg-slate-800">
+                <div className="flex items-center rounded-md bg-slate-100 p-0.5 text-xs sm:text-[11px] dark:bg-slate-800">
                   <button
                     type="button"
                     data-testid="timeline-window-15d"
                     onClick={() => setTimelineWindow('15D')}
-                    className={`rounded px-2 py-1 font-medium transition-colors ${
+                    className={`min-h-[34px] rounded px-2.5 py-1.5 font-medium transition-colors sm:min-h-0 sm:px-2 sm:py-1 ${
                       timelineWindow === '15D'
                         ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
                         : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
@@ -1278,7 +1278,7 @@ export const LeaderCyclePanel: React.FC<LeaderCyclePanelProps> = ({
                     type="button"
                     data-testid="timeline-window-6d"
                     onClick={() => setTimelineWindow('6D')}
-                    className={`rounded px-2 py-1 font-medium transition-colors ${
+                    className={`min-h-[34px] rounded px-2.5 py-1.5 font-medium transition-colors sm:min-h-0 sm:px-2 sm:py-1 ${
                       timelineWindow === '6D'
                         ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
                         : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
@@ -1289,12 +1289,12 @@ export const LeaderCyclePanel: React.FC<LeaderCyclePanelProps> = ({
                 </div>
               )}
 
-              <div className="flex items-center rounded-md bg-slate-100 p-0.5 text-[11px] dark:bg-slate-800">
+              <div className="flex items-center rounded-md bg-slate-100 p-0.5 text-xs sm:text-[11px] dark:bg-slate-800">
                 <button
                   type="button"
                   data-testid="timeline-mode-rates"
                   onClick={() => setTimelineBottomMode('RATES')}
-                  className={`rounded px-2 py-1 font-medium transition-colors ${
+                  className={`min-h-[34px] rounded px-2.5 py-1.5 font-medium transition-colors sm:min-h-0 sm:px-2 sm:py-1 ${
                     timelineBottomMode === 'RATES'
                       ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
                       : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
@@ -1306,7 +1306,7 @@ export const LeaderCyclePanel: React.FC<LeaderCyclePanelProps> = ({
                   type="button"
                   data-testid="timeline-mode-capital"
                   onClick={() => setTimelineBottomMode('CAPITAL')}
-                  className={`rounded px-2 py-1 font-medium transition-colors ${
+                  className={`min-h-[34px] rounded px-2.5 py-1.5 font-medium transition-colors sm:min-h-0 sm:px-2 sm:py-1 ${
                     timelineBottomMode === 'CAPITAL'
                       ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
                       : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'

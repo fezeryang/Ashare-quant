@@ -198,7 +198,7 @@ export const StockSearchBar: React.FC<StockSearchBarProps> = ({
       <div className="relative flex items-center">
         <Search
           className={`pointer-events-none absolute left-3 text-slate-400 ${
-            compact ? 'h-3.5 w-3.5' : 'h-4 w-4'
+            compact ? 'h-4 w-4 sm:h-3.5 sm:w-3.5' : 'h-4 w-4'
           }`}
           aria-hidden="true"
         />
@@ -219,7 +219,9 @@ export const StockSearchBar: React.FC<StockSearchBarProps> = ({
           onKeyDown={handleKeyDown}
           placeholder={placeholder}
           className={`w-full rounded-lg border border-slate-300 bg-white pl-9 pr-8 text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 ${
-            compact ? 'py-1.5 text-xs' : 'py-2 text-sm'
+            compact
+              ? 'min-h-[42px] py-2 text-sm sm:min-h-0 sm:py-1.5 sm:text-xs'
+              : 'min-h-[44px] py-2.5 text-[15px] sm:min-h-0 sm:py-2 sm:text-sm'
           }`}
         />
         {loading && (
@@ -235,9 +237,9 @@ export const StockSearchBar: React.FC<StockSearchBarProps> = ({
           id={listboxId}
           role="listbox"
           aria-label="股票搜索候选列表"
-          className="absolute left-0 right-0 z-50 mt-1.5 max-h-80 w-full min-w-[260px] max-w-[calc(100vw-1.5rem)] overflow-y-auto rounded-lg border border-slate-200 bg-white shadow-lg dark:border-slate-700 dark:bg-slate-900"
+          className="absolute left-0 right-0 z-50 mt-1.5 max-h-80 w-full min-w-[240px] max-w-[calc(100vw-1.5rem)] overflow-y-auto rounded-lg border border-slate-200 bg-white shadow-lg dark:border-slate-700 dark:bg-slate-900"
         >
-          <div className="flex items-center justify-between border-b border-slate-100 px-3 py-1.5 text-[11px] text-slate-500 dark:border-slate-800 dark:text-slate-400">
+          <div className="flex items-center justify-between border-b border-slate-100 px-3 py-2 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400 sm:py-1.5 sm:text-[11px]">
             <span>
               {query.trim()
                 ? `匹配 “${query.trim()}” (${results.length} 条)`
@@ -249,14 +251,14 @@ export const StockSearchBar: React.FC<StockSearchBarProps> = ({
           </div>
 
           {results.length === 0 ? (
-            <div className="px-3 py-4 text-center text-xs text-slate-500 dark:text-slate-400">
+            <div className="px-3 py-5 text-center text-sm text-slate-500 dark:text-slate-400 sm:py-4 sm:text-xs">
               {loading ? (
                 '正在检索全市场 A 股码表...'
               ) : inferLocalAShareSymbol(query) ? (
                 <button
                   type="button"
                   onClick={handleEnterFallback}
-                  className="font-mono font-medium text-sky-700 hover:underline dark:text-sky-400"
+                  className="min-h-[40px] font-mono font-medium text-sky-700 hover:underline dark:text-sky-400 sm:min-h-0"
                 >
                   直接查看 {inferLocalAShareSymbol(query)} 实时行情 →
                 </button>
@@ -275,7 +277,7 @@ export const StockSearchBar: React.FC<StockSearchBarProps> = ({
                     aria-selected={isActive}
                     onMouseEnter={() => setActiveIndex(idx)}
                     onClick={() => commitSelection(inst)}
-                    className={`flex cursor-pointer items-center justify-between gap-2 px-3 py-2 text-xs transition-colors ${
+                    className={`flex min-h-[46px] cursor-pointer items-center justify-between gap-2 px-3 py-2.5 text-[13px] transition-colors sm:min-h-0 sm:py-2 sm:text-xs ${
                       isActive
                         ? 'bg-sky-50 dark:bg-sky-950/50'
                         : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
@@ -286,18 +288,18 @@ export const StockSearchBar: React.FC<StockSearchBarProps> = ({
                         <span className="truncate font-medium text-slate-900 dark:text-slate-100">
                           {inst.name}
                         </span>
-                        <span className="shrink-0 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                        <span className="shrink-0 font-mono text-xs text-slate-500 dark:text-slate-400 sm:text-[11px]">
                           {inst.symbol}
                         </span>
                       </div>
-                      <div className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
+                      <div className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400 sm:text-[11px]">
                         {inst.board}
                         {inst.industry && inst.industry !== '待分类' ? ` · ${inst.industry}` : ''}
                         {inst.pinyin ? ` · ${inst.pinyin.toUpperCase()}` : ''}
                       </div>
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-2">
+                    <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
                       {inst.latestPrice !== null && (
                         <div className="text-right font-mono tabular-nums">
                           <div className="font-medium text-slate-900 dark:text-slate-100">
@@ -305,7 +307,7 @@ export const StockSearchBar: React.FC<StockSearchBarProps> = ({
                           </div>
                           {inst.changePct !== null && (
                             <div
-                              className={`text-[10px] ${
+                              className={`text-[11px] sm:text-[10px] ${
                                 inst.changePct >= 0
                                   ? 'text-rose-600 dark:text-rose-400'
                                   : 'text-emerald-600 dark:text-emerald-400'
@@ -327,10 +329,10 @@ export const StockSearchBar: React.FC<StockSearchBarProps> = ({
                           aria-label={
                             inst.inWatchlist ? `移出自选 ${inst.name}` : `加入自选 ${inst.name}`
                           }
-                          className="rounded p-1 text-slate-400 hover:bg-slate-200/70 hover:text-amber-500 dark:hover:bg-slate-700"
+                          className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-md p-2 text-slate-400 hover:bg-slate-200/70 hover:text-amber-500 dark:hover:bg-slate-700 sm:min-h-0 sm:min-w-0 sm:p-1"
                         >
                           <Star
-                            className={`h-3.5 w-3.5 ${
+                            className={`h-4 w-4 sm:h-3.5 sm:w-3.5 ${
                               inst.inWatchlist ? 'fill-amber-400 text-amber-500' : ''
                             }`}
                             aria-hidden="true"

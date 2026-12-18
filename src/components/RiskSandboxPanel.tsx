@@ -200,25 +200,25 @@ export const RiskSandboxPanel: React.FC<RiskSandboxPanelProps> = ({
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col gap-4 border-b border-slate-200 pb-5 dark:border-slate-800 lg:flex-row lg:items-end lg:justify-between">
+    <div className="space-y-4 sm:space-y-6">
+      <div className="flex flex-col gap-3.5 border-b border-slate-200 pb-4 dark:border-slate-800 sm:gap-4 sm:pb-5 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+          <p className="text-xs font-medium leading-relaxed text-slate-500 dark:text-slate-400">
             独立事前合规门禁 · 严格校验实盘账簿余额、T+1 可卖股数、A 股价格笼子与单票仓位上限
           </p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+          <h1 className="mt-1 text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100 sm:text-2xl">
             事前风控核查与实盘安全锁
           </h1>
         </div>
 
-        <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-300">
+        <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-300 sm:px-3.5">
           <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>实盘委托通道物理锁定 (DISABLED_PLAN_ONLY)</span>
         </div>
       </div>
 
       {/* Sub-tabs */}
-      <div className="flex gap-1 border-b border-slate-200 dark:border-slate-800" role="tablist">
+      <div className="no-scrollbar flex gap-1 overflow-x-auto border-b border-slate-200 dark:border-slate-800" role="tablist">
         {[
           { id: 'compliance' as const, label: '实盘事前合规核查', icon: ShieldCheck },
           { id: 'kill-switch' as const, label: '全局急停锁与本机券商接入', icon: Lock },
@@ -232,13 +232,13 @@ export const RiskSandboxPanel: React.FC<RiskSandboxPanelProps> = ({
               role="tab"
               aria-selected={active}
               onClick={() => setSubTab(tab.id)}
-              className={`inline-flex items-center gap-2 whitespace-nowrap border-b-2 px-4 py-2.5 text-xs font-medium transition-colors ${
+              className={`inline-flex min-h-[44px] shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-3.5 py-2.5 text-[13px] font-medium transition-colors sm:min-h-0 sm:px-4 sm:text-xs ${
                 active
                   ? 'border-slate-900 text-slate-900 dark:border-sky-400 dark:text-sky-400'
                   : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
               }`}
             >
-              <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+              <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span>{tab.label}</span>
             </button>
           );
@@ -246,9 +246,9 @@ export const RiskSandboxPanel: React.FC<RiskSandboxPanelProps> = ({
       </div>
 
       {subTab === 'compliance' ? (
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <div className="grid grid-cols-1 gap-4 sm:gap-6 lg:grid-cols-12">
           {/* Left Form: Real Inputs Bound to Real Portfolio & Market Quotes */}
-          <section className="rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900 lg:col-span-6">
+          <section className="rounded-lg border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900 sm:p-6 lg:col-span-6">
             <h2 className="border-b border-slate-100 pb-3 text-base font-semibold text-slate-900 dark:border-slate-800 dark:text-slate-100">
               计划委托合规参数（联动真实账簿与最新行情）
             </h2>
@@ -260,13 +260,13 @@ export const RiskSandboxPanel: React.FC<RiskSandboxPanelProps> = ({
               }}
               className="mt-4 space-y-4 text-xs"
             >
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 sm:gap-4">
                 <label className="block space-y-1.5">
                   <span className="font-medium text-slate-700 dark:text-slate-300">核查账簿</span>
                   <select
                     value={portfolioId}
                     onChange={(e) => setPortfolioId(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    className="min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 sm:min-h-0 sm:text-xs"
                   >
                     {(portfolios.length > 0
                       ? portfolios

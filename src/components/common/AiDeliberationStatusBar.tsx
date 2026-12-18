@@ -184,11 +184,11 @@ export const AiDeliberationStatusBar: React.FC<AiDeliberationStatusBarProps> = (
   return (
     <div
       data-testid={`ai-deliberation-bar-${scope}`}
-      className="rounded-xl border border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-slate-900"
+      className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900 sm:px-4 sm:py-3"
     >
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             {isRunning ? (
               <Loader2
                 className="h-4 w-4 shrink-0 animate-spin text-sky-600 dark:text-sky-400"
@@ -211,18 +211,18 @@ export const AiDeliberationStatusBar: React.FC<AiDeliberationStatusBarProps> = (
               />
             )}
 
-            <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+            <span className="text-[13px] font-semibold text-slate-900 dark:text-slate-100 sm:text-xs">
               {scopeTitle}
             </span>
 
-            <span className="font-mono text-[11px] font-medium text-sky-700 dark:text-sky-400">
+            <span className="font-mono text-xs font-medium text-sky-700 dark:text-sky-400 sm:text-[11px]">
               · 推理引擎：{activeEngineModel}
               {effortTag ? ` · ${effortTag}` : ''}
             </span>
           </div>
 
           {/* Concise status summary */}
-          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-600 dark:text-slate-400">
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400 sm:mt-1 sm:text-[11px]">
             {isRunning && liveJob ? (
               <span className="font-medium text-sky-700 dark:text-sky-300">
                 {liveJob.currentStageLabel}（进度 {liveJob.progressPct}% · 切换页面不中断，流式防超时守护运行中）
@@ -254,7 +254,7 @@ export const AiDeliberationStatusBar: React.FC<AiDeliberationStatusBarProps> = (
         </div>
 
         {/* Right Controls */}
-        <div className="flex min-w-0 flex-wrap items-center gap-2 sm:shrink-0">
+        <div className="flex min-w-0 flex-wrap items-center gap-2 lg:shrink-0">
           <LlmModelSelect
             ariaLabel="后台 AI 研判模型"
             value={selectedModel}
@@ -279,7 +279,7 @@ export const AiDeliberationStatusBar: React.FC<AiDeliberationStatusBarProps> = (
             data-testid={`ai-deliberation-trigger-${scope}`}
             disabled={!anyLlmConfigured || isRunning || triggering}
             onClick={() => void handleTrigger()}
-            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-sky-600 dark:hover:bg-sky-500"
+            className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-sky-600 dark:hover:bg-sky-500 sm:min-h-0 sm:w-auto sm:px-3 sm:py-1.5"
           >
             {isRunning || triggering ? (
               <>

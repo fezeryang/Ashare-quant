@@ -108,6 +108,14 @@ import {
   syncStockIntelDossier,
 } from './src/server/intelCollectorService.ts';
 import {
+  deliberateStockRealTimeState,
+  getStockBoardPeersAndRelationship,
+  getStockResearchChartSeries,
+  getStockResearchWorkspace,
+  refreshStockRealTimeState,
+  syncStockResearchWorkspace,
+} from './src/server/stockResearchService.ts';
+import {
   generateAndSaveTradePlan,
   getPortfolioGovernanceSnapshot,
   updatePortfolioPolicyAndMonitor,
@@ -1772,6 +1780,214 @@ async function startServer() {
         });
       }
       if (!res.writableEnded) res.end();
+    }
+  });
+
+  // ==========================================================================
+  // Tier-1 Individual Stock Research Workspace APIs (个股深度研究工作台)
+  // ==========================================================================
+
+  app.get('/api/stock-research/workspace', async (req, res) => {
+    const rawSymbol =
+      typeof req.query.symbol === 'string' && req.query.symbol.trim()
+        ? req.query.symbol.trim()
+        : '600519.SH';
+    const autoSyncMicro =
+      req.query.autoSync === '1' || req.query.autoSync === 'true';
+    const preferredBoardCode =
+      typeof req.query.boardCode === 'string' && req.query.boardCode.trim()
+        ? req.query.boardCode.trim()
+        : null;
+    try {
+      const workspace = await getStockResearchWorkspace(store, rawSymbol, {
+        autoSyncMicro,
+        preferredBoardCode,
+      });
+      res.json(workspace);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : '加载个股深度研究工作台失败',
+      });
+    }
+  });
+
+  app.post('/api/stock-research/sync', async (req, res) => {
+    const body = (req.body || {}) as {
+      symbol?: string;
+      boardCode?: string | null;
+      includeFundamentals?: boolean;
+    };
+    const rawSymbol =
+      typeof body.symbol === 'string' && body.symbol.trim() ? body.symbol.trim() : '';
+    if (!rawSymbol) {
+      res.status(400).json({ error: '请提供有效 A 股代码 symbol' });
+      return;
+    }
+    try {
+      const workspace = await syncStockResearchWorkspace(store, rawSymbol, {
+        preferredBoardCode:
+          typeof body.boardCode === 'string' && body.boardCode.trim()
+            ? body.boardCode.trim()
+            : null,
+        includeFundamentals: Boolean(body.includeFundamentals),
+      });
+      res.json(workspace);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : '同步个股全维盘口与基本面数据失败',
+      });
+    }
+  });
+
+  app.post('/api/stock-research/realtime-state/refresh', async (req, res) => {
+    const body = (req.body || {}) as {
+      symbol?: string;
+      boardCode?: string | null;
+    };
+    const rawSymbol =
+      typeof body.symbol === 'string' && body.symbol.trim() ? body.symbol.trim() : '';
+    if (!rawSymbol) {
+      res.status(400).json({ error: '请提供有效 A 股代码 symbol' });
+      return;
+    }
+    try {
+      const workspace = await refreshStockRealTimeState(store, rawSymbol, {
+        preferredBoardCode:
+          typeof body.boardCode === 'string' && body.boardCode.trim()
+            ? body.boardCode.trim()
+            : null,
+      });
+      res.json(workspace);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : '刷新个股实时状态失败',
+      });
+    }
+  });
+
+  app.post('/api/stock-research/realtime-state/ai-deliberate-stream', async (req, res) => {
+    const body = (req.body || {}) as {
+      symbol?: string;
+      boardCode?: string | null;
+      requestedModel?: string | null;
+      thinkingEffort?: ThinkingEffort | null;
+      customQuestion?: string | null;
+      refreshMicroFirst?: boolean;
+    };
+    const rawSymbol =
+      typeof body.symbol === 'string' && body.symbol.trim() ? body.symbol.trim() : '';
+    if (!rawSymbol) {
+      res.status(400).json({ error: '请提供有效 A 股代码 symbol' });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const abortController = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
+    });
+
+    const sendEvent = (eventName: string, payload: unknown) => {
+      if (res.writableEnded) return;
+      res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    try {
+      const result = await deliberateStockRealTimeState(
+        store,
+        {
+          symbol: rawSymbol,
+          boardCode:
+            typeof body.boardCode === 'string' && body.boardCode.trim()
+              ? body.boardCode.trim()
+              : null,
+          requestedModel:
+            typeof body.requestedModel === 'string' && body.requestedModel.trim()
+              ? body.requestedModel.trim()
+              : null,
+          thinkingEffort:
+            typeof body.thinkingEffort === 'string'
+              ? (body.thinkingEffort as ThinkingEffort)
+              : null,
+          customQuestion:
+            typeof body.customQuestion === 'string' ? body.customQuestion : null,
+          refreshMicroFirst: Boolean(body.refreshMicroFirst),
+        },
+        {
+          signal: abortController.signal,
+          onProgress: (ev) => sendEvent('progress', ev),
+        },
+      );
+      sendEvent('complete', result);
+      res.end();
+    } catch (err) {
+      if (!abortController.signal.aborted) {
+        if (err instanceof PromptInjectionBlockedError) {
+          sendEvent('error', {
+            error: err.message,
+            blockedInjectionSignals: err.matchedSignals,
+          });
+        } else {
+          sendEvent('error', {
+            error:
+              err instanceof Error
+                ? err.message
+                : '个股实时状态 AI 严格研判执行失败',
+          });
+        }
+      }
+      if (!res.writableEnded) res.end();
+    }
+  });
+
+  app.get('/api/stock-research/board-peers', async (req, res) => {
+    const rawSymbol =
+      typeof req.query.symbol === 'string' && req.query.symbol.trim()
+        ? req.query.symbol.trim()
+        : '600519.SH';
+    const boardCode =
+      typeof req.query.boardCode === 'string' ? req.query.boardCode.trim() : '';
+    if (!boardCode) {
+      res.status(400).json({ error: '请提供板块代码 boardCode' });
+      return;
+    }
+    try {
+      const payload = await getStockBoardPeersAndRelationship(store, rawSymbol, boardCode);
+      res.json(payload);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : '获取所属板块同业对比失败',
+      });
+    }
+  });
+
+  app.get('/api/stock-research/chart', async (req, res) => {
+    const rawSymbol =
+      typeof req.query.symbol === 'string' && req.query.symbol.trim()
+        ? req.query.symbol.trim()
+        : '600519.SH';
+    const period =
+      typeof req.query.period === 'string' && req.query.period.trim()
+        ? req.query.period.trim()
+        : '1d';
+    const adj =
+      typeof req.query.adj === 'string' && req.query.adj.trim()
+        ? req.query.adj.trim()
+        : 'QFQ';
+    try {
+      const payload = await getStockResearchChartSeries(store, rawSymbol, period, adj);
+      res.json(payload);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : '获取个股多周期行情失败',
+      });
     }
   });
 

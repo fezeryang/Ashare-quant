@@ -87,7 +87,7 @@ test('Multi-provider routing, thinkingEffort normalization & plain-Chinese polic
 
   assert.equal(
     resolveDeepSeekModelForTask('COMPLEX_MULTI_SOURCE', null, 'MiniMax-M2.7'),
-    'MiniMax-M2.7',
+    'MiniMax-M4',
   );
   assert.equal(
     resolveDeepSeekModelForTask('COMPLEX_MULTI_SOURCE', null, 'deepseek-chat'),

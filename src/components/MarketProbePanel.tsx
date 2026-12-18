@@ -113,13 +113,13 @@ export const MarketProbePanel: React.FC<MarketProbePanelProps> = ({
   const snap = bundle?.primarySnapshot;
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col gap-4 border-b border-slate-200 pb-5 dark:border-slate-800 lg:flex-row lg:items-end lg:justify-between">
+    <div className="space-y-4 sm:space-y-6">
+      <div className="flex flex-col gap-3.5 border-b border-slate-200 pb-4 dark:border-slate-800 sm:gap-4 sm:pb-5 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+          <p className="text-xs font-medium leading-relaxed text-slate-500 dark:text-slate-400">
             真实性标签：REAL_PUBLIC_PROBE · 公开只读探测 + Tushare 中转代理 · 故障显式报错不造假
           </p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+          <h1 className="mt-1 text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100 sm:text-2xl">
             A 股真实行情与公告接口探测台
           </h1>
         </div>
@@ -127,7 +127,7 @@ export const MarketProbePanel: React.FC<MarketProbePanelProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           <StockSearchBar
             compact
-            className="w-64 sm:w-72"
+            className="w-full sm:w-72"
             selectedSymbol={symbolInput}
             allowWatchlistToggle={false}
             ariaLabel="搜索 A 股代码、名称或拼音进行接口探活"
@@ -141,7 +141,7 @@ export const MarketProbePanel: React.FC<MarketProbePanelProps> = ({
             type="button"
             disabled={loading}
             onClick={() => void runProbe(symbolInput.trim().toUpperCase())}
-            className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-800 disabled:opacity-60 dark:bg-sky-600 dark:hover:bg-sky-500"
+            className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-800 disabled:opacity-60 dark:bg-sky-600 dark:hover:bg-sky-500 sm:min-h-0 sm:w-auto"
           >
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
             <span>{loading ? '正在真实探测...' : '执行真实探测'}</span>
@@ -150,8 +150,8 @@ export const MarketProbePanel: React.FC<MarketProbePanelProps> = ({
       </div>
 
       {/* Preset Symbol Segmented Buttons */}
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs font-medium text-slate-500 dark:text-slate-400">快速标的：</span>
+      <div className="no-scrollbar flex flex-nowrap items-center gap-2 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible">
+        <span className="shrink-0 text-xs font-medium text-slate-500 dark:text-slate-400">快速标的：</span>
         {PRESET_SYMBOLS.map((item) => {
           const isActive = activeSymbol === item.symbol;
           return (
@@ -162,7 +162,7 @@ export const MarketProbePanel: React.FC<MarketProbePanelProps> = ({
                 setSymbolInput(item.symbol);
                 void runProbe(item.symbol);
               }}
-              className={`whitespace-nowrap rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
+              className={`min-h-[38px] shrink-0 whitespace-nowrap rounded-md border px-3 py-1.5 text-xs font-medium transition-colors sm:min-h-0 ${
                 isActive
                   ? 'border-slate-900 bg-slate-900 text-white dark:border-sky-500 dark:bg-sky-600'
                   : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
@@ -175,14 +175,14 @@ export const MarketProbePanel: React.FC<MarketProbePanelProps> = ({
       </div>
 
       {error && (
-        <div className="flex items-center gap-2 rounded-lg border border-rose-300 bg-rose-50 p-4 text-sm text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
+        <div className="flex items-center gap-2 rounded-lg border border-rose-300 bg-rose-50 p-3.5 text-sm text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200 sm:p-4">
           <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
           <span>探测错误：{error}</span>
         </div>
       )}
 
       {/* Primary Snapshot Card */}
-      <div className="rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+      <div className="rounded-lg border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900 sm:p-6">
         {loading && !bundle ? (
           <div className="space-y-3">
             <div className="h-6 w-48 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />

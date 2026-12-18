@@ -120,21 +120,21 @@ const CompactStockTable: React.FC<{
                   </div>
                 </td>
                 <td className="whitespace-nowrap py-2 pl-2 text-right">
-                  <div className="inline-flex items-center gap-1">
+                  <div className="inline-flex items-center gap-1.5 sm:gap-1">
                     <button
                       type="button"
                       onClick={() => onNavigateToTerminal(st.symbol)}
-                      className="inline-flex items-center gap-0.5 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-700 hover:border-sky-400 hover:text-sky-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                      className="inline-flex min-h-[34px] items-center gap-1 rounded border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:border-sky-400 hover:text-sky-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 sm:min-h-0 sm:gap-0.5 sm:px-1.5 sm:py-0.5 sm:text-[10px]"
                     >
-                      <CandlestickChart className="h-3 w-3" aria-hidden="true" />
+                      <CandlestickChart className="h-3.5 w-3.5 sm:h-3 sm:w-3" aria-hidden="true" />
                       <span>K线</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => onNavigateToIntelligence(st.symbol, 'factor-qa')}
-                      className="inline-flex items-center gap-0.5 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-700 hover:border-sky-400 hover:text-sky-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                      className="inline-flex min-h-[34px] items-center gap-1 rounded border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:border-sky-400 hover:text-sky-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 sm:min-h-0 sm:gap-0.5 sm:px-1.5 sm:py-0.5 sm:text-[10px]"
                     >
-                      <FileSearch className="h-3 w-3" aria-hidden="true" />
+                      <FileSearch className="h-3.5 w-3.5 sm:h-3 sm:w-3" aria-hidden="true" />
                       <span>深研</span>
                     </button>
                   </div>
@@ -216,7 +216,7 @@ export const SectorDetailDrawer: React.FC<SectorDetailDrawerProps> = ({
   );
 
   return (
-    <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+    <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900 sm:p-4">
       {/* 1. Objective Header with Explicit AI Deliberation vs Quant Pre-Screen Provenance */}
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-3 dark:border-slate-800">
         <div className="min-w-[240px] flex-1">

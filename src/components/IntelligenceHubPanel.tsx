@@ -572,12 +572,12 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
   const displayedChunks = chunkSearchResults ?? activeChunks;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       {/* Header & Symbol Controls */}
-      <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
+      <section className="rounded-lg border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900 sm:p-5">
+        <div className="flex flex-col gap-3.5 xl:flex-row xl:items-center xl:justify-between">
           <div className="min-w-0">
-            <h1 className="text-lg font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+            <h1 className="text-base font-semibold tracking-tight text-slate-900 dark:text-slate-100 sm:text-lg">
               AI 投研情报与多模型能力中心（DeepSeek · MiniMax 套餐）
             </h1>
             <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
@@ -585,7 +585,7 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 xl:shrink-0">
             <select
               aria-label="选择核心观察标的"
               value={CORE_SYMBOLS.some((s) => s.symbol === selectedSymbol) ? selectedSymbol : '__custom__'}
@@ -595,7 +595,7 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
                   onSymbolChange?.(e.target.value);
                 }
               }}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              className="min-h-[40px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 sm:min-h-0 sm:flex-none sm:py-1.5"
             >
               {!CORE_SYMBOLS.some((s) => s.symbol === selectedSymbol) && (
                 <option value="__custom__">{selectedSymbol}（当前标的）</option>
@@ -607,17 +607,17 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
               ))}
             </select>
 
-            <form onSubmit={handleApplyCustomSymbol} className="flex items-center gap-1.5">
+            <form onSubmit={handleApplyCustomSymbol} className="flex w-full items-center gap-1.5 sm:w-auto">
               <input
                 type="text"
                 value={customSymbolInput}
                 onChange={(e) => setCustomSymbolInput(e.target.value)}
                 placeholder="代码如 600900.SH"
-                className="w-40 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                className="min-h-[40px] min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 sm:min-h-0 sm:w-40 sm:flex-none sm:px-2.5 sm:py-1.5 sm:text-xs"
               />
               <button
                 type="submit"
-                className="whitespace-nowrap rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                className="min-h-[40px] shrink-0 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 sm:min-h-0 sm:px-2.5 sm:py-1.5"
               >
                 切换
               </button>
@@ -627,7 +627,7 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
               type="button"
               disabled={loadingFeed || syncingCninfo}
               onClick={() => void loadFeed(selectedSymbol, true)}
-              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 sm:min-h-0 sm:w-auto sm:px-3 sm:py-1.5"
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 ${loadingFeed || syncingCninfo ? 'animate-spin' : ''}`}
@@ -639,23 +639,23 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
         </div>
 
         {/* Flat 4-metric KPI strip (zero pills) */}
-        <div className="mt-4 grid grid-cols-2 gap-4 border-t border-slate-100 pt-4 dark:border-slate-800 sm:grid-cols-4">
+        <div className="mt-3.5 grid grid-cols-2 gap-3 border-t border-slate-100 pt-3.5 dark:border-slate-800 sm:mt-4 sm:grid-cols-4 sm:gap-4 sm:pt-4">
           <div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">当前标的原件解析</div>
+            <div className="text-xs text-slate-500 dark:text-slate-400 sm:text-[11px]">当前标的原件解析</div>
             <div className="mt-0.5 font-mono text-base font-semibold text-slate-900 tabular-nums dark:text-slate-100">
               {ingestedCount} / {announcements.length} 份
             </div>
           </div>
           <div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">结构化 PIT 事件</div>
+            <div className="text-xs text-slate-500 dark:text-slate-400 sm:text-[11px]">结构化 PIT 事件</div>
             <div className="mt-0.5 font-mono text-base font-semibold text-slate-900 tabular-nums dark:text-slate-100">
               {events.length} 条
             </div>
           </div>
           <div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">AI 推理引擎 (DeepSeek / MiniMax)</div>
+            <div className="text-xs text-slate-500 dark:text-slate-400 sm:text-[11px]">AI 推理引擎 (DeepSeek / MiniMax)</div>
             <div
-              className={`mt-0.5 font-mono text-sm font-semibold ${
+              className={`mt-0.5 font-mono text-xs font-semibold sm:text-sm ${
                 harnessMeta?.llmProviders?.anyConfigured || harnessMeta?.deepseekConfigured
                   ? 'text-emerald-700 dark:text-emerald-400'
                   : 'text-amber-700 dark:text-amber-400'
@@ -674,15 +674,19 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
             </div>
           </div>
           <div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">Skill 与工具边界</div>
-            <div className="mt-0.5 font-mono text-sm font-semibold text-slate-900 tabular-nums dark:text-slate-100">
+            <div className="text-xs text-slate-500 dark:text-slate-400 sm:text-[11px]">Skill 与工具边界</div>
+            <div className="mt-0.5 font-mono text-xs font-semibold text-slate-900 tabular-nums dark:text-slate-100 sm:text-sm">
               {activeSkillsCount}/{harnessMeta?.skills.length ?? 5} Skill · {harnessMeta?.tools.length ?? 8} 只读工具
             </div>
           </div>
         </div>
 
-        {/* 7 Sub-tabs */}
-        <div className="mt-4 flex flex-wrap gap-1 border-t border-slate-100 pt-3 dark:border-slate-800">
+        {/* 7 Sub-tabs (swipeable horizontally on mobile) */}
+        <div
+          role="tablist"
+          aria-label="情报中心子工作区"
+          className="no-scrollbar mt-3.5 flex flex-nowrap gap-1.5 overflow-x-auto border-t border-slate-100 pt-3 dark:border-slate-800 sm:mt-4 sm:flex-wrap sm:gap-1"
+        >
           {[
             { id: 'short-term' as const, label: '短线龙头与情绪预判', icon: Radar },
             { id: 'stock-forecast' as const, label: '个股360°前瞻预测', icon: Compass },
@@ -698,14 +702,16 @@ export const IntelligenceHubPanel: React.FC<IntelligenceHubPanelProps> = ({
               <button
                 key={tab.id}
                 type="button"
+                role="tab"
+                aria-selected={active}
                 onClick={() => setSubTab(tab.id)}
-                className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                className={`inline-flex min-h-[40px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-2 text-[13px] font-medium transition-colors sm:min-h-0 sm:py-1.5 sm:text-xs ${
                   active
                     ? 'bg-slate-900 text-white dark:bg-sky-600'
                     : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
                 }`}
               >
-                <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>{tab.label}</span>
               </button>
             );

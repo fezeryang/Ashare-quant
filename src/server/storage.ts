@@ -61,6 +61,8 @@ import type {
   StockDailyBasicMetrics,
   StockDeepSeekForecastRecord,
   StockIntelDossier,
+  StockRealTimeAiDeliberationRecord,
+  StockResearchMicroSnapshot,
   StructuredEventType,
   TargetWeightEntry,
   TerminalWorkspacePreset,
@@ -572,6 +574,13 @@ export class InvestmentStore {
         collected_at TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS stock_research_micro_snapshots (
+        symbol TEXT PRIMARY KEY,
+        trade_date TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        synced_at TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS ai_deliberation_jobs (
         job_id TEXT PRIMARY KEY,
         scope TEXT NOT NULL,
@@ -640,6 +649,19 @@ export class InvestmentStore {
         payload_json TEXT NOT NULL,
         synced_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS stock_realtime_ai_deliberations (
+        symbol TEXT NOT NULL,
+        board_key TEXT NOT NULL,
+        trade_date TEXT NOT NULL,
+        model_used TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (symbol, board_key)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_stock_rt_ai_symbol_time
+        ON stock_realtime_ai_deliberations(symbol, created_at DESC);
     `);
 
     // One-time idempotent repair for historical STAR Market (688/689) Tencent K-line rows stored in shares instead of lots
@@ -3715,7 +3737,118 @@ export class InvestmentStore {
       );
     `);
   }
+
+  getLatestMarketDailyCrossSection<T = unknown>(): {
+    tradeDate: string;
+    rows: T[];
+  } | null {
+    const row = this.db
+      .prepare(
+        `SELECT trade_date, payload_json
+         FROM market_daily_cross_sections
+         ORDER BY trade_date DESC
+         LIMIT 1`,
+      )
+      .get() as { trade_date?: string; payload_json?: string } | undefined;
+    if (!row?.trade_date || !row.payload_json) return null;
+    try {
+      const parsed = JSON.parse(row.payload_json) as unknown;
+      return Array.isArray(parsed) && parsed.length > 0
+        ? { tradeDate: row.trade_date, rows: parsed as T[] }
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  saveStockResearchMicroSnapshot(snapshot: StockResearchMicroSnapshot): void {
+    const normalized = parseAShareSymbol(snapshot.symbol).symbol;
+    this.db
+      .prepare(
+        `INSERT INTO stock_research_micro_snapshots (symbol, trade_date, payload_json, synced_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(symbol) DO UPDATE SET
+           trade_date = excluded.trade_date,
+           payload_json = excluded.payload_json,
+           synced_at = excluded.synced_at`,
+      )
+      .run(normalized, snapshot.tradeDate, JSON.stringify(snapshot), snapshot.syncedAt);
+  }
+
+  getStockResearchMicroSnapshot(symbol: string): StockResearchMicroSnapshot | null {
+    const normalized = parseAShareSymbol(symbol).symbol;
+    const row = this.db
+      .prepare('SELECT payload_json FROM stock_research_micro_snapshots WHERE symbol = ?')
+      .get(normalized) as { payload_json?: string } | undefined;
+    if (!row?.payload_json) return null;
+    try {
+      return JSON.parse(row.payload_json) as StockResearchMicroSnapshot;
+    } catch {
+      return null;
+    }
+  }
+
+  saveStockRealtimeAiDeliberation(record: StockRealTimeAiDeliberationRecord): void {
+    const normalized = parseAShareSymbol(record.symbol).symbol;
+    const boardKey = record.boardCode?.trim() ? record.boardCode.trim().toUpperCase() : 'DEFAULT';
+    this.db
+      .prepare(
+        `INSERT INTO stock_realtime_ai_deliberations
+          (symbol, board_key, trade_date, model_used, payload_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(symbol, board_key) DO UPDATE SET
+           trade_date = excluded.trade_date,
+           model_used = excluded.model_used,
+           payload_json = excluded.payload_json,
+           created_at = excluded.created_at`,
+      )
+      .run(
+        normalized,
+        boardKey,
+        record.tradeDate,
+        record.modelUsed,
+        JSON.stringify(record),
+        record.createdAt,
+      );
+  }
+
+  getStockRealtimeAiDeliberation(
+    symbol: string,
+    boardCode?: string | null,
+  ): StockRealTimeAiDeliberationRecord | null {
+    const normalized = parseAShareSymbol(symbol).symbol;
+    const cleanBoard = boardCode?.trim() ? boardCode.trim().toUpperCase() : null;
+    if (cleanBoard) {
+      const exactRow = this.db
+        .prepare(
+          'SELECT payload_json FROM stock_realtime_ai_deliberations WHERE symbol = ? AND board_key = ?',
+        )
+        .get(normalized, cleanBoard) as { payload_json?: string } | undefined;
+      if (exactRow?.payload_json) {
+        try {
+          return JSON.parse(exactRow.payload_json) as StockRealTimeAiDeliberationRecord;
+        } catch {
+          // fall through
+        }
+      }
+    }
+    const latestRow = this.db
+      .prepare(
+        `SELECT payload_json FROM stock_realtime_ai_deliberations
+         WHERE symbol = ?
+         ORDER BY created_at DESC
+         LIMIT 1`,
+      )
+      .get(normalized) as { payload_json?: string } | undefined;
+    if (!latestRow?.payload_json) return null;
+    try {
+      return JSON.parse(latestRow.payload_json) as StockRealTimeAiDeliberationRecord;
+    } catch {
+      return null;
+    }
+  }
 }
+
 
 
 

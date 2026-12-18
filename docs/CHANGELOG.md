@@ -1,5 +1,57 @@
 # CHANGELOG.md — Investment OS 变更记录
 
+## [0.9.16-prod] - 2026-12-18
+
+### 升级「个股研究」实时三元状态 AI 严格研判（默认 `MiniMax-M4 + medium`）（Upgraded — Quantitative Audit & AI）
+- **跨日期定量对齐与 5 维量化质量审计引擎（`src/domain/types.ts`, `src/core/stockResearchEngine.ts`, `src/core/stockResearchEngine.test.ts`）**：
+  - 升级 `buildStockRealTimeStateDiagnosis` 产出 `crossDateContext`（上海交易时段进度折算量比 `volVs5dAvgRatio`、日线滞后交易日数、`ATR(14)` 与 `todayAtrMultiple`、联合实时价的 3D/5D/10D/20D 趋势、多日主力/散户剪刀差、大盘阶段/行业排名与跨日警告）及 5 维加权 `quantQuality` 审计（`QUOTE_FRESHNESS` 30% / `CROSS_DATE_KLINE` 20% / `MULTI_DAY_CAPITAL` 20% / `PEER_BREADTH` 15% / `CROSS_SOURCE_ALIGNMENT` 15%）；未复核状态显式标为 `QUANT_PRESCREEN_PENDING_AI`。
+  - 新增 `buildStockRealtimeAiDeliberationPrompts`（完整传入日内 `open/high/low/last/VWAP` 并转义 `<untrusted_user_question>` XML 边界防注入）、`parseStockRealtimeAiDeliberationOutput`（严格枚举校验、低质量置信上限 `LOW≤68% / MEDIUM≤84% / HIGH≤95%`、`overrodeQuantPreScreen` 纠偏计算）及 `attachAiDeliberationToStockRealtimeState`。
+- **默认 `MiniMax-M4 + medium` SSE 严格研判、SQLite 持久化与交互工作台（`src/core/harnessGuard.ts`, `src/components/common/LlmModelControls.tsx`, `src/server/storage.ts`, `src/server/stockResearchService.ts`, `src/server/stockResearchService.test.ts`, `server.ts`, `src/components/StockResearchPanel.tsx`, `src/components/stock-research/StockResearchRealtimeStateCard.tsx`）**：
+  - 全站 `MINIMAX_DEFAULT_MODEL` 与实时状态 AI 默认值对齐 **`MiniMax-M4`** + **`thinkingEffort: 'medium'`**（`均衡思考`）；新增 SQLite `stock_realtime_ai_deliberations` 表与 SSE 接口 `POST /api/stock-research/realtime-state/ai-deliberate-stream`（`INTERACTIVE` 优先队列、流式思考链、150s 空包看门狗与审计日志）。
+  - 升级 `StockResearchRealtimeStateCard` 提供「AI 严格状态研判」、可选聚焦提问、流式 `StreamingThinkingPanel`、AI 纠偏量化初筛徽章、`BOARD_CHANGED`/`QUOTE_UPDATED` 漂移提示、结构化三元裁决栏与可折叠 5 维量化审计明细；修复对标板块/模型下拉框桌面端宽幅裁切与审计展开按钮对齐。
+- **全量测试与实机验证**：`npm test`（`153/153`）+ `src/server/*.test.ts`（`25/25`）合计 **178/178** 全过，`tsc --noEmit`、`vite build` 零错误；实机 `MiniMax-M4`（`medium`, `10,077 tokens`）严格推翻 `600519.SH` 初筛「顺风同频走强」并纠偏为「逆势独立走强 / 价强资金背离」；Playwright 桌面端（`1440×900`）验证重载持久化、审计明细与无横向溢出通过。
+
+## [0.9.15-prod] - 2026-12-18
+
+### 新增「个股研究」当前实时三元状态中枢与同板块对手盘多源备援（Added & Fixed）
+- **当前实时三元状态合流引擎与快速刷新通道（`src/domain/types.ts`, `src/core/stockResearchEngine.ts`, `src/server/stockResearchService.ts`, `server.ts`, `src/components/stock-research/StockResearchRealtimeStateCard.tsx`, `src/components/stock-research/StockResearchSectorTab.tsx`, `src/components/StockResearchPanel.tsx`）**：
+  - 在「个股研究」顶部新增常驻三栏决策中枢 `StockResearchRealtimeStateCard` 与免重拉全量财报/公告的秒级刷新接口 `POST /api/stock-research/realtime-state/refresh`，确定性融合输出 9 态合流定性、操作参考、① **个股自身实时状态**（日内高低区间与均价位置条、VWAP 偏离、高位回撤、外盘主动买比、量比/换手、五档委比/≥50手大单净量）、② **与板块/题材联动状态**（可切换对标板块、相对超额 Alpha、全关联题材冷热广度条、点击最强/最弱题材即时重算对比）、③ **同板块个股竞争状态**（4 维实时排名、红盘率与涨停家数、较龙一差值与较同业均线、可点击原生按钮直接切股的同业对手表）。
+- **东财 `clist/get 502` 多源备援与关联定性修正（`src/server/stockResearchService.ts`, `src/core/stockResearchEngine.ts`）**：
+  - 新增 `fetchStockBoardPeers` 多源故障转移：当 `push2.eastmoney.com/api/qt/clist/get` 返回 HTTP 502 时，自动备援 `datacenter-web.eastmoney.com` `RPT_F10_CORETHEME_BOARDTYPE`（`BOARD_CODE` 去前缀匹配与 `BOARD_NAME` 兜底）+ 腾讯批量实时报价 (`qt.gtimg.cn`) + `RPT_DMSK_TS_STOCKNEW`（补齐主力净流）；同时修复单一样本防误判以及温和翻红板块（`0 <= boardPctChg < 0.5%`）下领涨个股误判为「同步弱势调整」的边界缺陷。
+- **全量测试与桌面端核验**：核心与服务端单元测试扩展至 **175/175** 通过（`src/core` 151 + `src/server` 24），`tsc --noEmit`、`vite build` 与 Playwright 桌面端（`1440×900`）实测 `600519.SH`（20 只同行）切换 `600809.SH`（`中军放量稳推` / `板块领涨核心 #2/36`）零控制台错误、零横向溢出。
+
+## [0.9.14-prod] - 2026-12-18
+
+### 补齐「个股研究」全 9 周期实盘分时与多周期 K 线技术图（Added — Multi-Timeframe Charts）
+- **全 9 周期交互图表引擎与服务端路由（`src/domain/types.ts`, `src/core/stockResearchEngine.ts`, `src/server/stockResearchService.ts`, `server.ts`, `src/components/stock-research/StockResearchMultiTimeframeChart.tsx`, `src/components/stock-research/StockResearchMicroTab.tsx`, `src/components/StockResearchPanel.tsx`）**：
+  - 彻底补齐此前个股研究仅有日内分时的关键缺口，新增 `GET /api/stock-research/chart?symbol=...&period=...&adj=...` 与桌面端多周期图表工作区（`lg:col-span-8`），支持 **`分时 (1d)` / `5日 (5d)` / `5分` / `15分` / `30分` / `60分` / `日K` / `周K` / `月K`** 一键切换及 **`前复权 (QFQ)` / `后复权 (HFQ)` / `不复权 (NONE)`** 切换。
+  - 优先对接东财 `push2his.eastmoney.com`（规避 `push2` 偶发 502）并自动容灾备援腾讯分时 `web.ifzq.gtimg.cn/appstock/app/minute/query`、腾讯分钟 K 线 `ifzq.gtimg.cn/appstock/app/kline/mkline` 与本地 SQLite `daily_bars`；严格将科创板（`688/689`）腾讯股数口径除以 `100` 转为手，上游异常严格返回 `UNAVAILABLE`。
+  - 支持 `5日` 分时交易日垂直分隔线、K 线 `40/80/160/全部` 视野调节、主图 `MA5/MA10/MA20/MA60/BOLL/20日主力成本` 开关、对齐副图 `成交量 / MACD / RSI / KDJ` 切换与实时十字准星 OHLCV+指标 HUD。
+- **全量测试与桌面端核验**：核心与服务端单元测试扩展至 **171/171** 通过，`tsc --noEmit`、`vite build` 与 Playwright 桌面端（`1440×900` 浅/深色，依据 `AGENTS.md` 聚焦桌面端）实测全 9 周期切换与科创板 `688981.SH` 切股零报错、零横向溢出。
+
+## [0.9.13-prod] - 2026-12-17
+
+### 「个股研究」实战交易深度升级与跨板块/题材关系重构（Upgraded — Stock Research）
+- **4 大聚焦子页签与外部情报跨模块委托（`src/components/StockResearchPanel.tsx`, 删除 `StockResearchIntelTab.tsx`）**：
+  - 将原先「8源买方与公告」独立页签委托至专业一级工作区 `DeepSeek 情报`，在顶栏快捷跳转条与「综合推演与问答」内置一键跳转（`DeepSeek 情报（8源/公告）`、`K 线终端`、`量化 DCF`、`大盘与板块`），使「个股研究」彻底聚焦**个股微观盘口、中短线实战周期/避坑/场内外资金及同板块同题材关系**；同步优化 Hero 关键指标栏桌面端 `lg:flex-wrap` 无折行排版。
+- **实战 6 大防踩坑体检、中短线周期共振与 `场内/场外` 资金深度研判（`src/domain/types.ts`, `src/core/stockResearchEngine.ts`, `src/server/stockResearchService.ts`, `src/components/stock-research/StockResearchTacticalTab.tsx`, `src/components/stock-research/StockResearchMicroTab.tsx`）**：
+  - 新增纯引擎 `computeStockMidShortTacticalProfile`（并在日线不足 25 根或多日资金缺失时自动由服务端同步补全），确定性输出 6 态中短线周期定性、6 项交易避坑体检（盘中追高/长上影回撤、MA5/MA20 乖离过热、主力暗出散户接盘背离、放量滞涨/破位、下跌接飞刀、T+1 冻结/涨跌停/持仓浮盈纪律）、35 日 K 线 + MA5/MA20 + 20 日主力成本双联 SVG 图、多指标共振（`MACD/KDJ/RSI/BOLL/ATR`）与跨 `COST`/`SUPPORT` 家族自动去重的战术价位梯子。
+  - 新增 `场内/场外` 资金博弈专区：输出 `1D/3D/5D/10D` 主力 vs 散户（中单+小单）剪刀差、连红/连流统计、10 日场内外资金对比 SVG 柱图、20 日主力成本（支持 `EASTMONEY_MAIN_COST` 或诚实标注 `VWAP20_PROXY`）与机构参与度、两融趋势以及相对于全市场成交量比与全市场主力净流的对照；同步在 `StockResearchMicroTab` 补充日内 `均价偏离度`、`距日内高点回落`、`外盘主动买比` 与 `≥50手` 活跃大单主买/主卖拆解。
+- **个股 ↔ 所属板块/题材联动与对数市值交互象限（`src/components/stock-research/StockResearchSectorTab.tsx`, `server.ts`）**：
+  - 新增 `buildStockSectorRelationshipDiagnostic` 与 `GET /api/stock-research/board-peers` 增强返回：核算相对所属板块超额 Alpha、6 态个股↔板块联动定性、样本成交占比与 4 维同行实时排行（涨幅/换手率/资金净流/成交额），交付全宽交互 SVG 散点象限（支持 `换手率 × 涨幅` 与 `流通市值(对数) × 涨幅` 切换并支持点击散点直接切股）、关键词筛选所属板块与可排序同行矩阵。
+- **全量测试与浏览器真机核验**：核心单测 `146/146` + 服务端集成 `22/22` 全部通过（含 `stockResearchEngine.test.ts` 7/7 与 `stockResearchService.test.ts` 2/2）；`tsc --noEmit`、`vite build` 与 Playwright 桌面 (`1440×900`) / 移动端 (`390×844` 浅/深色) 实测去重价位、对数散点、Hero 单行指标及零报错零溢出通过。
+
+## [0.9.12-prod] - 2026-12-17
+
+### 新增顶级一级工作区「个股研究」（Added — Stock Research Workspace）
+- **实时微观盘口、分时分笔、分档资金流与所属题材同行引擎（`src/domain/types.ts`, `src/core/stockResearchEngine.ts`, `src/core/stockResearchEngine.test.ts`, `src/server/stockResearchService.ts`, `src/server/stockResearchService.test.ts`, `src/server/storage.ts`, `server.ts`）**：
+  - 新增严格 HTTPS SSRF 白名单校验（`assertSafeStockResearchUrl`），串联腾讯实时五档盘口/外内盘/估值股本（`qt.gtimg.cn`，含科创板 `688/689` 成交量按股转手归一化及 `utf-8`/`gb18030` 编码自适应）、新浪五档备源（`hq.sinajs.cn`）、东财 1 分钟分时+均价线（`trends2/get`）、逐笔分笔明细（`details/get`）、多日分档资金流（`fflow/daykline/get`，计算 `当日/3日/5日/10日` 超大/大/中/小单与全市场横截面实测样本排名）、所属行业与概念板块（`slist/get`）及板块成分股按需对比（`clist/get`），数据真实落盘至 SQLite `stock_research_micro_snapshots`；上游不可用时严格诚实标注 `UNAVAILABLE`，绝不伪造模拟盘口或虚构排名。
+  - 新增 Express 路由 `GET /api/stock-research/workspace`、`POST /api/stock-research/sync` 与 `GET /api/stock-research/board-peers`，自动聚合全站既有能力：个股 5 维前瞻诊断、6 维中短线因子、PIT 财报三表、巨潮公告与 8 源买方情报档案、账簿持仓上下文（覆盖 `personal-main` 等全部只读/影子账簿）、行业/龙头周期/AI 后台研判归属、360° AI 预测及问答留痕（`DISABLED_PLAN_ONLY` 严格只读，零自动委托）。
+- **「个股研究」一级页面与 5 大子页签及跨模块互通（`src/components/StockResearchPanel.tsx`, `src/components/stock-research/*`, `src/App.tsx`, `src/components/OverviewPanel.tsx`, `src/components/MarketTerminalPanel.tsx`）**：
+  - 新增导航入口「个股研究」（移动端精简为「个股」），并与「总览」「行情终端」打通一键直达；顶部集成交易状态、停复牌/ST、涨跌停提示、`REAL_PUBLIC_PROBE` 状态与多账户持仓浮盈上下文卡。
+  - 交付 5 个聚焦子页签：① `盘口资金与分时`（交互式 SVG 分时均价+量柱图、`委比/委差` 5 档买卖盘口与内外盘、24 格单指标无换行估值/股本明细、45 条 `分笔` 逐笔流、`1D/3D/5D/10D` 分档资金流向与真实样本排名）；② `板块龙头与同行`（跨模块 `2026双环/行业排名/龙头周期/龙虎榜/AI角色` 联动卡、可检索所属概念/行业列表与点击加载同行排行一键切股）；③ `财报因子与估值`（5 维前瞻诊断、6 维因子拆解、PIT 财报三表及直达 K 线/DCF 入口）；④ `8源买方与公告`（嵌入式 8 源买方情报矩阵、巨潮法定公告与结构化事件）；⑤ `AI 360°与问答`（DeepSeek + MiniMax 多模型/思考度 `thinkingEffort` 选择、流式 SSE 思考链 `StreamingThinkingPanel`、情景矩阵、一键沉淀研究假设与快速问答）。
+- **全量测试与真机验证**：`npm test` 扩展至 **144/144** 全部通过（覆盖 `stockResearchEngine.test.ts` 与 `stockResearchService.test.ts`）；`tsc --noEmit` 与 `vite build` 零错误通过；Playwright 桌面端（`1440×900`）与移动端（`390×844` 浅/深色）实测 `600519.SH` 实盘五档盘口、分时均价、45 条分笔、多日分档资金、30 个所属板块与 `白酒Ⅱ` 同行切换，零控制台错误、零横向溢出。
+
 ## [0.9.11-prod] - 2026-12-17
 
 ### 在线模型目录拉取、端点自动探测与实机连通性验证（Added & Verified）

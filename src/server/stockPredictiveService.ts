@@ -11,6 +11,8 @@ import { buildUntrustedStockDossierEnvelope } from '../core/stockIntelDossier.ts
 import { computeStockFullDiagnosis } from '../core/stockPredictiveEngine.ts';
 import type {
   ForecastPipelineStep,
+  LlmProvider,
+  LlmResilienceTelemetry,
   OpportunityThesis,
   ResearchTokenUsage,
   StockDeepSeekForecastRecord,
@@ -62,6 +64,14 @@ export interface StockForecastProgressEvent {
   steps: ForecastPipelineStep[];
   elapsedMs: number;
   detail?: string;
+  phase?: 'thinking' | 'content' | null;
+  thinkingText?: string;
+  thinkingChars?: number;
+  contentChars?: number;
+  provider?: LlmProvider;
+  model?: string;
+  resilience?: LlmResilienceTelemetry | null;
+  idleSinceDeltaMs?: number;
 }
 
 /**
@@ -256,12 +266,29 @@ export async function runDeepSeekStockForecast(
     },
   ];
 
-  const emit = (type: StockForecastProgressEvent['type'], detail?: string) => {
+  const emit = (
+    type: StockForecastProgressEvent['type'],
+    detail?: string,
+    extra?: Partial<
+      Pick<
+        StockForecastProgressEvent,
+        | 'phase'
+        | 'thinkingText'
+        | 'thinkingChars'
+        | 'contentChars'
+        | 'provider'
+        | 'model'
+        | 'resilience'
+        | 'idleSinceDeltaMs'
+      >
+    >,
+  ) => {
     options?.onProgress?.({
       type,
       steps: steps.map((s) => ({ ...s, metrics: [...s.metrics] })),
       elapsedMs: Date.now() - startMs,
       detail,
+      ...extra,
     });
   };
   const updateStep = (stepId: string, patch: Partial<ForecastPipelineStep>) => {
@@ -567,15 +594,39 @@ export async function runDeepSeekStockForecast(
     }
   }
 
-  let streamProgress = { thinkingChars: 0, contentChars: 0 };
+  let streamProgress: {
+    thinkingChars: number;
+    contentChars: number;
+    thinkingText: string;
+    phase: 'thinking' | 'content' | null;
+  } = {
+    thinkingChars: 0,
+    contentChars: 0,
+    thinkingText: '',
+    phase: 'thinking',
+  };
+  let lastDeltaAt = dsStart;
+  let lastDeltaEmitAt = 0;
+  let latestResilience: LlmResilienceTelemetry | null = null;
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   if (options?.onProgress) {
+    emit('step', `已连接 ${activeModel}（思考度 ${exec.thinkingEffort}），等待首包流式思维链...`, {
+      phase: 'thinking',
+      thinkingChars: 0,
+      contentChars: 0,
+      thinkingText: '',
+      provider: exec.provider,
+      model: activeModel,
+      idleSinceDeltaMs: 0,
+    });
     heartbeatTimer = setInterval(() => {
-      const sec = ((Date.now() - dsStart) / 1000).toFixed(1);
+      const nowMs = Date.now();
+      const sec = ((nowMs - dsStart) / 1000).toFixed(1);
+      const idleSinceDeltaMs = Math.max(0, nowMs - lastDeltaAt);
       const streamNote =
         streamProgress.thinkingChars > 0 || streamProgress.contentChars > 0
           ? `已生成思考 ${streamProgress.thinkingChars} 字 · 结论 ${streamProgress.contentChars} 字`
-          : `等待首包流式返回`;
+          : `深度思考首包等待中`;
       updateStep('deepseek_reasoning', {
         status: 'RUNNING',
         summary: `${activeModel}（思考度 ${exec.thinkingEffort}）正在流式推演三情景价格路径与反方陷阱（已耗时 ${sec}s，${streamNote}）...`,
@@ -586,7 +637,16 @@ export async function runDeepSeekStockForecast(
           `正文: ${streamProgress.contentChars}`,
         ],
       });
-      emit('heartbeat', `${activeModel} 推演中（${sec}s · ${streamNote}）...`);
+      emit('heartbeat', `${activeModel} 推演中（${sec}s · ${streamNote}）...`, {
+        phase: streamProgress.phase,
+        thinkingChars: streamProgress.thinkingChars,
+        contentChars: streamProgress.contentChars,
+        thinkingText: streamProgress.thinkingText || undefined,
+        provider: exec.provider,
+        model: activeModel,
+        resilience: latestResilience,
+        idleSinceDeltaMs,
+      });
     }, 1500);
   }
 
@@ -603,8 +663,53 @@ export async function runDeepSeekStockForecast(
         protocol: exec.protocol,
         thinkingEffort: exec.thinkingEffort,
         idleTimeoutMs: 150_000,
+        resilience: {
+          priority: 'INTERACTIVE',
+          maxRetries: 2,
+          onResilience: (tel) => {
+            latestResilience = tel;
+            emit('heartbeat', tel.message || `链路状态更新：${tel.phase}`, {
+              phase: streamProgress.phase,
+              thinkingChars: streamProgress.thinkingChars,
+              contentChars: streamProgress.contentChars,
+              thinkingText: streamProgress.thinkingText || undefined,
+              provider: exec.provider,
+              model: activeModel,
+              resilience: tel,
+              idleSinceDeltaMs: Math.max(0, Date.now() - lastDeltaAt),
+            });
+          },
+        },
         onDelta: (info) => {
-          streamProgress = { thinkingChars: info.thinkingChars, contentChars: info.contentChars };
+          const nowMs = Date.now();
+          lastDeltaAt = nowMs;
+          const phase: 'thinking' | 'content' =
+            info.contentChars > 0 ? 'content' : 'thinking';
+          streamProgress = {
+            thinkingChars: info.thinkingChars,
+            contentChars: info.contentChars,
+            thinkingText: info.thinkingText ?? streamProgress.thinkingText,
+            phase,
+          };
+          if (options?.onProgress && nowMs - lastDeltaEmitAt >= 180) {
+            lastDeltaEmitAt = nowMs;
+            emit(
+              'heartbeat',
+              phase === 'content'
+                ? `${activeModel} 思维链已收敛，正在流式输出结构化研报（${info.contentChars} 字）...`
+                : `${activeModel} 正在流式输出思维链（${info.thinkingChars} 字）...`,
+              {
+                phase,
+                thinkingChars: streamProgress.thinkingChars,
+                contentChars: streamProgress.contentChars,
+                thinkingText: streamProgress.thinkingText,
+                provider: exec.provider,
+                model: activeModel,
+                resilience: latestResilience,
+                idleSinceDeltaMs: 0,
+              },
+            );
+          }
         },
       },
     );

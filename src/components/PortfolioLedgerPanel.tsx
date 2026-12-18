@@ -388,26 +388,26 @@ export const PortfolioLedgerPanel: React.FC<PortfolioLedgerPanelProps> = ({
   const totalTargetWeightPct = targetWeights.reduce((acc, t) => acc + (Number(t.targetWeightPct) || 0), 0);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       {/* Header & Portfolio Account Switcher */}
-      <div className="flex flex-col gap-4 border-b border-slate-200 pb-5 dark:border-slate-800 lg:flex-row lg:items-end lg:justify-between">
+      <div className="flex flex-col gap-3.5 border-b border-slate-200 pb-4 dark:border-slate-800 sm:gap-4 sm:pb-5 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+          <p className="text-xs font-medium leading-relaxed text-slate-500 dark:text-slate-400">
             组合持续管理 · 零差异复式对账 · 目标权重漂移与独立事前风控门（实盘锁定）
           </p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+          <h1 className="mt-1 text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100 sm:text-2xl">
             投资组合管理、漂移监控与再平衡方案台
           </h1>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex max-w-full flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-900">
+          <div className="no-scrollbar flex max-w-full flex-nowrap items-center gap-1 overflow-x-auto rounded-lg bg-slate-100 p-1 dark:bg-slate-900 sm:flex-wrap">
             {portfolios.map((p) => (
               <button
                 key={p.id}
                 type="button"
                 onClick={() => handleSelectPortfolio(p.id)}
-                className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                className={`min-h-[36px] shrink-0 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition-colors sm:min-h-0 ${
                   activePortfolioId === p.id
                     ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
@@ -421,7 +421,7 @@ export const PortfolioLedgerPanel: React.FC<PortfolioLedgerPanelProps> = ({
             type="button"
             onClick={() => void loadAllForPortfolio(activePortfolioId, true)}
             disabled={syncingQuotes}
-            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 sm:min-h-0"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${syncingQuotes ? 'animate-spin' : ''}`} aria-hidden="true" />
             <span>{syncingQuotes ? '同步报价中...' : '同步最新探测价'}</span>
@@ -430,7 +430,7 @@ export const PortfolioLedgerPanel: React.FC<PortfolioLedgerPanelProps> = ({
             type="button"
             onClick={handleExportCsv}
             disabled={entries.length === 0}
-            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 sm:min-h-0"
           >
             <Download className="h-3.5 w-3.5" aria-hidden="true" />
             <span>导出 CSV</span>
@@ -442,20 +442,20 @@ export const PortfolioLedgerPanel: React.FC<PortfolioLedgerPanelProps> = ({
       <div
         role="tablist"
         aria-label="组合管理功能子页签"
-        className="flex flex-wrap gap-2 border-b border-slate-200 pb-3 dark:border-slate-800"
+        className="no-scrollbar flex flex-nowrap gap-2 overflow-x-auto border-b border-slate-200 pb-3 dark:border-slate-800 sm:flex-wrap"
       >
         <button
           type="button"
           role="tab"
           aria-selected={activeSubTab === 'ledger'}
           onClick={() => setActiveSubTab('ledger')}
-          className={`inline-flex items-center gap-2 whitespace-nowrap rounded-lg px-3.5 py-2 text-xs font-medium transition-colors ${
+          className={`inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-3.5 py-2 text-[13px] font-medium transition-colors sm:min-h-0 sm:text-xs ${
             activeSubTab === 'ledger'
               ? 'bg-slate-900 text-white dark:bg-sky-600'
-              : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+              : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
           }`}
         >
-          <Scale className="h-3.5 w-3.5" aria-hidden="true" />
+          <Scale className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>账簿对账与流水</span>
         </button>
 
@@ -464,13 +464,13 @@ export const PortfolioLedgerPanel: React.FC<PortfolioLedgerPanelProps> = ({
           role="tab"
           aria-selected={activeSubTab === 'drift'}
           onClick={() => setActiveSubTab('drift')}
-          className={`inline-flex items-center gap-2 whitespace-nowrap rounded-lg px-3.5 py-2 text-xs font-medium transition-colors ${
+          className={`inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-3.5 py-2 text-[13px] font-medium transition-colors sm:min-h-0 sm:text-xs ${
             activeSubTab === 'drift'
               ? 'bg-slate-900 text-white dark:bg-sky-600'
-              : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+              : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
           }`}
         >
-          <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+          <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>
             目标权重与漂移监控
             {unackedAlertCount > 0 ? ` (${unackedAlertCount} 预警)` : ''}
@@ -482,13 +482,13 @@ export const PortfolioLedgerPanel: React.FC<PortfolioLedgerPanelProps> = ({
           role="tab"
           aria-selected={activeSubTab === 'rebalance'}
           onClick={() => setActiveSubTab('rebalance')}
-          className={`inline-flex items-center gap-2 whitespace-nowrap rounded-lg px-3.5 py-2 text-xs font-medium transition-colors ${
+          className={`inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-3.5 py-2 text-[13px] font-medium transition-colors sm:min-h-0 sm:text-xs ${
             activeSubTab === 'rebalance'
               ? 'bg-slate-900 text-white dark:bg-sky-600'
-              : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+              : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
           }`}
         >
-          <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+          <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>再平衡 TradePlan 与风控门</span>
         </button>
 
@@ -500,19 +500,19 @@ export const PortfolioLedgerPanel: React.FC<PortfolioLedgerPanelProps> = ({
             setActiveSubTab('attribution');
             void loadAttribution(activePortfolioId, attrBenchmark, false);
           }}
-          className={`inline-flex items-center gap-2 whitespace-nowrap rounded-lg px-3.5 py-2 text-xs font-medium transition-colors ${
+          className={`inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-3.5 py-2 text-[13px] font-medium transition-colors sm:min-h-0 sm:text-xs ${
             activeSubTab === 'attribution'
               ? 'bg-slate-900 text-white dark:bg-sky-600'
-              : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+              : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
           }`}
         >
-          <TrendingUp className="h-3.5 w-3.5" aria-hidden="true" />
+          <TrendingUp className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>绩效归因与 TWR/XIRR</span>
         </button>
       </div>
 
       {error && (
-        <div className="flex items-center gap-2 rounded-lg border border-rose-300 bg-rose-50 p-4 text-sm text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
+        <div className="flex items-center gap-2 rounded-lg border border-rose-300 bg-rose-50 p-3.5 text-sm text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200 sm:p-4">
           <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
           <span>{error}</span>
         </div>
@@ -526,8 +526,8 @@ export const PortfolioLedgerPanel: React.FC<PortfolioLedgerPanelProps> = ({
       )}
 
       {/* 4-column Accounting KPI Strip (Always visible across tabs) */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 xl:grid-cols-4">
+        <div className="rounded-lg border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900 sm:p-5">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
             账面可用现金 (CNY)
           </div>
@@ -541,7 +541,7 @@ export const PortfolioLedgerPanel: React.FC<PortfolioLedgerPanelProps> = ({
           </div>
         </div>
 
-        <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+        <div className="rounded-lg border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900 sm:p-5">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
             持仓最新市值 (CNY)
           </div>
@@ -559,7 +559,7 @@ export const PortfolioLedgerPanel: React.FC<PortfolioLedgerPanelProps> = ({
           </div>
         </div>
 
-        <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+        <div className="rounded-lg border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900 sm:p-5">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
             账簿总净值与对账
           </div>
@@ -583,7 +583,7 @@ export const PortfolioLedgerPanel: React.FC<PortfolioLedgerPanelProps> = ({
           </div>
         </div>
 
-        <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+        <div className="rounded-lg border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900 sm:p-5">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
             最大偏离 / 风险状态
           </div>
@@ -600,8 +600,8 @@ export const PortfolioLedgerPanel: React.FC<PortfolioLedgerPanelProps> = ({
 
       {/* TAB 1: Ledger & Double-Entry Reconciliation */}
       {activeSubTab === 'ledger' && (
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          <section className="rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900 lg:col-span-4">
+        <div className="grid grid-cols-1 gap-4 sm:gap-6 lg:grid-cols-12">
+          <section className="rounded-lg border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900 sm:p-6 lg:col-span-4">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
               录入真实资金与交割流水
             </h2>

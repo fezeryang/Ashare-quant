@@ -730,81 +730,81 @@ export const QuantValuationPanel: React.FC<QuantValuationPanelProps> = ({
       : theses.filter((t) => t.status === thesisStatusFilter);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       {/* Header & Sub-Navigation */}
-      <div className="flex flex-col gap-4 border-b border-slate-200 pb-5 dark:border-slate-800 lg:flex-row lg:items-end lg:justify-between">
+      <div className="flex flex-col gap-3.5 border-b border-slate-200 pb-4 dark:border-slate-800 sm:gap-4 sm:pb-5 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+          <p className="text-xs font-medium leading-relaxed text-slate-500 dark:text-slate-400">
             量化研究与估值建模 · 东财真实财报三表 (PIT 披露日) · 两阶段 DCF 数学核验 · A 股 T+1 防泄漏回测
           </p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+          <h1 className="mt-1 text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100 sm:text-2xl">
             量化因子研究与企业财务三表估值
           </h1>
         </div>
 
-        <div className="flex flex-wrap gap-2">
+        <div className="no-scrollbar flex flex-nowrap gap-2 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible">
           <button
             type="button"
             onClick={() => setSubTab('screener')}
-            className={`inline-flex items-center gap-2 whitespace-nowrap rounded-lg px-3.5 py-2 text-xs font-medium transition-colors ${
+            className={`inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-3.5 py-2 text-[13px] font-medium transition-colors sm:min-h-0 sm:text-xs ${
               subTab === 'screener'
                 ? 'bg-slate-900 text-white dark:bg-sky-600'
                 : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800'
             }`}
           >
-            <Compass className="h-3.5 w-3.5" aria-hidden="true" />
+            <Compass className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>实盘量化选股与联动</span>
           </button>
 
           <button
             type="button"
             onClick={() => setSubTab('valuation')}
-            className={`inline-flex items-center gap-2 whitespace-nowrap rounded-lg px-3.5 py-2 text-xs font-medium transition-colors ${
+            className={`inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-3.5 py-2 text-[13px] font-medium transition-colors sm:min-h-0 sm:text-xs ${
               subTab === 'valuation'
                 ? 'bg-slate-900 text-white dark:bg-sky-600'
                 : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800'
             }`}
           >
-            <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
+            <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>企业三表与 DCF 估值</span>
           </button>
 
           <button
             type="button"
             onClick={() => setSubTab('quant')}
-            className={`inline-flex items-center gap-2 whitespace-nowrap rounded-lg px-3.5 py-2 text-xs font-medium transition-colors ${
+            className={`inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-3.5 py-2 text-[13px] font-medium transition-colors sm:min-h-0 sm:text-xs ${
               subTab === 'quant'
                 ? 'bg-slate-900 text-white dark:bg-sky-600'
                 : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800'
             }`}
           >
-            <TrendingUp className="h-3.5 w-3.5" aria-hidden="true" />
+            <TrendingUp className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>PIT 量化因子回测</span>
           </button>
 
           <button
             type="button"
             onClick={() => setSubTab('thesis')}
-            className={`inline-flex items-center gap-2 whitespace-nowrap rounded-lg px-3.5 py-2 text-xs font-medium transition-colors ${
+            className={`inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-3.5 py-2 text-[13px] font-medium transition-colors sm:min-h-0 sm:text-xs ${
               subTab === 'thesis'
                 ? 'bg-slate-900 text-white dark:bg-sky-600'
                 : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800'
             }`}
           >
-            <FlaskConical className="h-3.5 w-3.5" aria-hidden="true" />
+            <FlaskConical className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>投资假设生命周期 ({theses.length})</span>
           </button>
 
           <button
             type="button"
             onClick={() => setSubTab('optimizer')}
-            className={`inline-flex items-center gap-2 whitespace-nowrap rounded-lg px-3.5 py-2 text-xs font-medium transition-colors ${
+            className={`inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-3.5 py-2 text-[13px] font-medium transition-colors sm:min-h-0 sm:text-xs ${
               subTab === 'optimizer'
                 ? 'bg-slate-900 text-white dark:bg-sky-600'
                 : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800'
             }`}
           >
-            <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+            <Layers className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>HRP/CVaR 优化与模型库 ({modelExperiments.length})</span>
           </button>
         </div>

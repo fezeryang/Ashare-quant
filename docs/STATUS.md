@@ -1,6 +1,6 @@
 # STATUS.md — Investment OS 当前状态快照
 
-> 更新时间：2026-12-17T14:05+08:00（北京时间 2026-12-17 · v0.9.11-prod）  
+> 更新时间：2026-12-18T23:49+08:00（北京时间 2026-12-18 · v0.9.16-prod）  
 > 当前模式：**正式投研与真实数据工作台（`RESEARCH_AND_RISK_CONTROL`，严禁任何模拟报价、虚拟成交与工程搭建文档露出；实盘交易通道物理锁定 `DISABLED_PLAN_ONLY`）**
 
 ## 1. 环境与仓库实测状态
@@ -56,6 +56,17 @@
    - **接入 MiniMax 套餐接口与双协议兼容**：支持 `MiniMax-M2.7` / `MiniMax-M2.7-highspeed` / `MiniMax-M2.5`、OpenAI（`reasoning_split: true` + `<think>` 剥离）及 Anthropic（`thinking.budget_tokens` + `output_config.effort`）双协议，全部通过服务端环境变量配置。
    - **全模块统一思考度 (`thinkingEffort`) 与通俗去黑话**：7 大 AI 引擎与前端工作台统一接入 `LlmModelSelect`、`ThinkingEffortSelect`、`LlmReasoningSummaryBox`；全量注入 `PLAIN_CHINESE_EXPLANATION_POLICY` 禁止 AI 自造黑话、移除界面裁切截断并为 `VWAP20`/`PIT`/`ATR`/`Reverse DCF`/`E[R]` 补充日常白话解释。
    - `npm test` **127/127** 全量通过；`tsc --noEmit` 与 `vite build` 全过；Playwright 桌面 (`1440×900`) 与移动端 (`390×844`) 实测全 AI 工作台零报错、零横向溢出。
+12. **一级工作区「个股研究」实战交易深度化与全 9 周期实盘 K 线/分时图表版本（v0.9.14-prod，`StockResearchPanel.tsx`, `stock-research/StockResearchMultiTimeframeChart.tsx`, `stock-research/*`, `stockResearchEngine.ts`, `stockResearchService.ts`, `storage.ts`, `server.ts`）**：
+    - **全 9 周期实盘分时/K 线切换与多源备援通道（`GET /api/stock-research/chart`）**：彻底补齐个股研究仅有日内分时的关键缺口，支持 **`分时 (1d)` / `5日 (5d)` / `5分` / `15分` / `30分` / `60分` / `日K` / `周K` / `月K`** 一键切换及 **`前复权 / 后复权 / 不复权`** 切换；对接东财历史分时与多周期 K 线（`push2his.eastmoney.com`）及腾讯分时/分钟 K 线双通道备援（`web.ifzq.gtimg.cn` / `ifzq.gtimg.cn`，含科创板 `688/689` 股→手归一化），内置 `40/80/160/全部` 根数视野、`MA5/MA10/MA20/MA60/BOLL/20日主力成本` 主图叠加、同步副图 `成交量 / MACD / RSI / KDJ`、5 日交易日垂直分割线与十字准星 OHLCV+指标实时 HUD；上游异常诚实标 `UNAVAILABLE`。
+    - **券商级实时微观盘口、分时分笔、大单统计与资金流引擎**：严格 SSRF 白名单直连腾讯五档盘口/外内盘/估值股本（含科创板股数→手归一化及 `utf-8`/`gb18030` 自适应）、新浪五档备源、东财 1 分钟分时均价、45 条 `分笔` 逐笔流、`均价偏离度`/`距日内高点回落`/`外盘主动买比` 与 `≥50手` 活跃大单主买/主卖拆解、`当日/3日/5日/10日` 超大/大/中/小单与横截面真实样本排名、所属行业/概念列表及同行对比；数据持久化至 `stock_research_micro_snapshots`。
+    - **4 大聚焦子页签、实战防踩坑排雷、场内外博弈与板块题材关系**：精简移除冗余「8源买方与公告」独立页签并在顶栏与「综合推演与问答」内置一键跳转（委托至 `DeepSeek 情报`、`K 线终端`、`量化 DCF`、`大盘与板块`）；新增 `中短线周期·排雷与场内外`（6 态中短线周期定性、6 项交易避坑体检、35 日 K 线/MA5/MA20/20日主力成本双联图、`MACD/KDJ/RSI/BOLL/ATR` 共振与去重价位梯子、`1D/3D/5D/10D` 主力 vs 散户剪刀差、10 日对比柱图、两融与大盘对比）、`板块题材与同行关系`（超额 Alpha、6 态联动定性、4 维同行排行、全宽 `换手率×涨幅` 与对数横轴 `流通市值(对数)×涨幅` 交互散点点击切股、筛选与排序表）及 `综合推演与问答`（DeepSeek/MiniMax 模型与 `thinkingEffort`、SSE 流式思考链 `StreamingThinkingPanel`、PIT 财报与 6 维因子）；核心 + 服务端测试（**171/171**）与 Playwright 桌面 (`1440×900` 浅/深色，按 `AGENTS.md` 聚焦桌面端) 实测全 9 周期切换与科创板 `688981.SH` 切换零报错零溢出通过。
+13. **「个股研究」当前实时三元状态中枢与同板块对手盘多源备援（v0.9.15-prod，`StockResearchRealtimeStateCard.tsx`, `stockResearchEngine.ts`, `stockResearchService.ts`, `server.ts`, `types.ts`）**：
+    - **三元实时状态合流引擎（`buildStockRealTimeStateDiagnosis` + `StockResearchRealtimeStateCard`）**：在「个股研究」顶部常驻交付「当前实时状态中枢」，按三栏实时综合研判 ① **个股自身实时状态**（日内高低区间×VWAP 标尺、偏离分时均价、高位回撤、外盘主买比、量比/换手、委比/大单笔净量及涨跌停试盘）、② **与板块/题材联动状态**（支持下拉切换对标板块与点击最强/最弱题材即时重算、超额 Alpha、全关联题材红绿广度条）与 ③ **同板块个股竞争状态**（4 维排名、红盘率与涨停数、较龙一差值与较同业均线、可点击切换研究的核心同业对手表），并提供 `POST /api/stock-research/realtime-state/refresh` 快速刷新。
+    - **东财 `clist/get 502` 多源备援与定性严谨修正**：当 `push2.eastmoney.com/api/qt/clist/get` 返回 502 时，自动备援 `datacenter-web.eastmoney.com` `RPT_F10_CORETHEME_BOARDTYPE` + 腾讯批量行情 (`qt.gtimg.cn`) + `RPT_DMSK_TS_STOCKNEW`（实测稳定取回 `白酒Ⅱ` 20 只、`食品饮料` 36 只同行），同时修复单一样本防误判及温和翻红板块下领涨个股误落入「同步弱势调整」的边界缺陷；全量测试 **175/175** 通过且 Playwright 桌面端 (`1440×900`) 实测 `600519.SH` ↔ `600809.SH` 零报错零溢出通过。
+14. **「个股研究」实时三元状态 AI 严格研判升级（v0.9.16-prod，`stockResearchEngine.ts`, `stockResearchService.ts`, `storage.ts`, `server.ts`, `StockResearchRealtimeStateCard.tsx`, `harnessGuard.ts`）**：
+    - **5 维量化质量审计与跨日期对齐引擎**：在 `buildStockRealTimeStateDiagnosis` 新增 `crossDateContext`（上海时段交易进度折算量比 `volVs5dAvgRatio`、日 K 线滞后交易日数、`ATR(14)` 与今日 `todayAtrMultiple`、3D/5D/10D/20D 趋势拼接实时价、多日主力/散户剪刀差、大盘/龙头周期时点与 `crossDateWarnings`）及 5 维加权 `quantQuality` 打分（`0–100`、`HIGH`/`MEDIUM`/`LOW`）；未经过 AI 复核的状态显式标注 `QUANT_PRESCREEN_PENDING_AI`（`量价量化初筛 · 待 MiniMax-M4 严格复核`）。
+    - **默认 `MiniMax-M4 + medium` 思考强度 SSE 严格裁决与 SQLite 持久化**：新增 `POST /api/stock-research/realtime-state/ai-deliberate-stream` 与 `stock_realtime_ai_deliberations` 表，默认路由最新 **`MiniMax-M4`** + **`thinkingEffort: 'medium'`**（`均衡思考`），通过 `StreamingThinkingPanel` 实时呈现流式思考链、严格 XML 边界转义防护注入，输出三元裁决、关键锚点、风险红线、跨日提示与 `overrodeQuantPreScreen` 纠偏依据，并执行置信上限硬校验（`LOW≤68% / MEDIUM≤84% / HIGH≤95%`）与切板/盘口更新漂移提醒；实测 `178/178` 全过（`src/core` 153 + `src/server` 25），实机跑通 `MiniMax-M4`（`10,077 tokens`）纠偏 `600519.SH` 为「逆势独立走强 / 价强资金背离」并在桌面端重载持久化验证通过。
+
 ## 3. 实盘通道边界
 
 - 券商实盘自动委托物理锁定 `DISABLED_PLAN_ONLY`；所有数据均标注真实来源（`REAL_PUBLIC_PROBE` / `REAL_AUTHORIZED` / `UNAVAILABLE`），绝不生成模拟报价或虚拟成交。

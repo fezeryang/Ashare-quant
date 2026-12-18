@@ -2376,6 +2376,44 @@ export interface StockFullDiagnosisSnapshot {
 
 export type StockForecastHorizon = 'SHORT_1_5D' | 'SWING_5_20D' | 'MEDIUM_20_60D';
 
+export type TradingHorizon = 'ULTRA_SHORT' | 'SHORT' | 'MID_SHORT' | 'MEDIUM';
+
+export interface HorizonExpectationScenario {
+  id: 'BULL_BREAKOUT' | 'BASE_CONSOLIDATION' | 'BEAR_INVALIDATION';
+  label: string;
+  probabilityPct: number;
+  targetPriceLow: number;
+  targetPriceHigh: number;
+  expectedReturnLowPct: number;
+  expectedReturnHighPct: number;
+  invalidationPrice: number;
+  riskRewardRatio: number | null;
+  triggerCondition: string;
+  volumeConfirmationRule: string;
+}
+
+export interface HorizonExpectationProfile {
+  horizon: TradingHorizon;
+  label: string;
+  shortLabel: string;
+  daysLabel: string;
+  mappedForecastHorizon: StockForecastHorizon;
+  atrMultiplier: number;
+  pricingAnchorLabel: string;
+  pricingAnchorPrice: number | null;
+  pricingAnchorVsCurrentPct: number | null;
+  pricingLogicSummary: string;
+  suggestedStopPrice: number | null;
+  suggestedTargetPrice: number | null;
+  expectedValuePct: number | null;
+  riskRewardRatio: number | null;
+  valuationWeightPct: number;
+  technicalWeightPct: number;
+  capitalWeightPct: number;
+  keyFocusMetrics: Array<{ label: string; value: string; tone?: 'up' | 'down' | 'neutral' }>;
+  scenarios: HorizonExpectationScenario[];
+}
+
 export interface StockDeepSeekScenarioCard {
   scenarioType: 'BULL' | 'BASE' | 'BEAR';
   title: string;
@@ -2948,6 +2986,814 @@ export interface LeaderCycleSnapshot {
   coverageNote: string;
   syncedAt: string;
 }
+
+// ============================================================================
+// Tier-1 Individual Stock Research Workspace Types (个股深度研究工作台)
+// ============================================================================
+
+export interface StockOrderBookLevel {
+  level: number; // 1..5
+  price: number | null;
+  volumeLots: number | null;
+}
+
+export interface StockOrderBookSnapshot {
+  symbol: string;
+  name: string;
+  source: string;
+  origin: DataOriginTag;
+  tradingStatusLabel: string;
+  eventTime: string;
+  lastPrice: number | null;
+  prevClose: number | null;
+  openPrice: number | null;
+  highPrice: number | null;
+  lowPrice: number | null;
+  avgPrice: number | null; // 日内均价 (VWAP)
+  changeAmt: number | null;
+  changePct: number | null;
+  volumeLots: number | null; // 总手
+  turnoverCny: number | null; // 成交额
+  turnoverRatePct: number | null; // 换手%
+  volumeRatio: number | null; // 量比
+  limitUpPrice: number | null; // 涨停价
+  limitDownPrice: number | null; // 跌停价
+  outerVolumeLots: number | null; // 外盘(手)
+  innerVolumeLots: number | null; // 内盘(手)
+  afterHoursVolumeLots: number | null; // 盘后量(手)
+  afterHoursTurnoverCny: number | null; // 盘后额(元)
+  entrustRatioPct: number | null; // 委比%
+  entrustDiffLots: number | null; // 委差(手)
+  asks: StockOrderBookLevel[]; // 卖一..卖五
+  bids: StockOrderBookLevel[]; // 买一..买五
+  bvpsCny: number | null; // 每股净资产
+  roePct: number | null; // ROE%
+  epsCny: number | null; // 每股收益
+  peDynamic: number | null; // PE(动)
+  peTtm: number | null; // PE(TTM)
+  pb: number | null; // 市净率
+  dividendYieldTtmPct: number | null; // 股息率TTM%
+  totalShares: number | null; // 总股本(股)
+  floatShares: number | null; // 流通股(股)
+  totalMvCny: number | null; // 总市值(元)
+  circMvCny: number | null; // 流通市值(元)
+}
+
+export interface StockTickPrintItem {
+  time: string;
+  price: number;
+  volumeLots: number;
+  orderCount: number | null;
+  side: 'BUY' | 'SELL' | 'NEUTRAL';
+}
+
+export interface StockIntradayTrendBar {
+  time: string;
+  date?: string;
+  price: number;
+  vwapPrice: number | null;
+  volumeLots: number;
+  turnoverCny: number | null;
+}
+
+export type StockResearchChartPeriod =
+  | '1d'
+  | '5d'
+  | '5m'
+  | '15m'
+  | '30m'
+  | '60m'
+  | 'day'
+  | 'week'
+  | 'month';
+
+export type StockResearchChartAdjustment = 'QFQ' | 'HFQ' | 'NONE';
+
+export interface StockResearchChartCandle {
+  time: string;
+  open: number;
+  close: number;
+  high: number;
+  low: number;
+  volumeLots: number;
+  turnoverCny: number | null;
+  amplitudePct: number | null;
+  changePct: number | null;
+  changeAmt: number | null;
+  turnoverRatePct: number | null;
+}
+
+export interface StockResearchChartBundle {
+  symbol: string;
+  period: StockResearchChartPeriod;
+  adjustment: StockResearchChartAdjustment;
+  mode: 'INTRADAY' | 'KLINE';
+  prevClose: number | null;
+  source: string;
+  dataOrigin: DataOriginTag;
+  intradayTrends: StockIntradayTrendBar[];
+  candles: StockResearchChartCandle[];
+  fetchedAt: string;
+  note?: string;
+}
+
+export interface StockCapitalHorizonSummary {
+  horizon: '1D' | '3D' | '5D' | '10D';
+  label: string; // 今日 / 3日 / 5日 / 10日
+  tradingDaysCount: number;
+  mainNetCny: number | null;
+  superLargeNetCny: number | null;
+  largeNetCny: number | null;
+  mediumNetCny: number | null;
+  smallNetCny: number | null;
+  mainNetRatioPct: number | null; // 净占比 / 增仓占比参考%
+  marginNetBuyCny: number | null;
+  rankInSample: number | null; // 本地实盘缓存截面排名
+  sampleTotal: number | null;
+  rankBasisLabel: string;
+}
+
+export interface StockBelongingBoardItem {
+  boardCode: string;
+  boardName: string;
+  boardType: 'INDUSTRY' | 'CONCEPT' | 'STYLE_REGION';
+  pctChg: number | null;
+  mainNetCny: number | null;
+  mainNetRatioPct: number | null;
+  leadStockName: string | null;
+  leadStockSymbol: string | null;
+}
+
+export interface StockBoardPeerItem {
+  symbol: string;
+  name: string;
+  price: number | null;
+  pctChg: number | null;
+  turnoverRatePct: number | null;
+  volumeRatio: number | null;
+  mainNetCny: number | null;
+  totalMvCny: number | null;
+  circMvCny: number | null;
+  isTarget: boolean;
+}
+
+export interface StockResearchMicroSnapshot {
+  symbol: string;
+  tradeDate: string;
+  orderBook: StockOrderBookSnapshot | null;
+  intradayTrends: StockIntradayTrendBar[];
+  tickPrints: StockTickPrintItem[];
+  belongingBoards: StockBelongingBoardItem[];
+  primaryBoardCode: string | null;
+  primaryBoardName: string | null;
+  primaryBoardPeers: StockBoardPeerItem[];
+  channelStatus: Array<{
+    channel: string;
+    status: 'LIVE' | 'UNAVAILABLE';
+    detail: string;
+  }>;
+  syncedAt: string;
+}
+
+export interface StockPortfolioHoldingContext {
+  portfolioId: string;
+  portfolioName: string;
+  heldShares: number;
+  sellableShares: number;
+  avgCostCny: number | null;
+  marketValueCny: number | null;
+  weightPct: number | null;
+  unrealizedPnlCny: number | null;
+  unrealizedPnlPct: number | null;
+}
+
+export interface StockResearchLeaderLinkContext {
+  sectorSnapshotTradeDate: string | null;
+  industryName: string | null;
+  industryRank: number | null;
+  industryTotalCount: number | null;
+  industryTier: SectorTierLevel | '未分级';
+  industryRegimeState: string | null;
+  industryPctChg: number | null;
+  industryThreeDayPctChg: number | null;
+  industryTurnoverSharePct: number | null;
+  marketStage: AdaptiveMarketStage | '数据待同步';
+  marketRecommendedMode: string | null;
+  marketSingleStockCapPct: number | null;
+  leaderCycleTradeDate: string | null;
+  leaderCycleStage: LeaderCycleStage | null;
+  leaderStockCohort: LeaderStockCohort | null;
+  leaderEvolutionState: LeaderStockEvolutionState | null;
+  todayBoards: number | null;
+  peakRecentBoards: number | null;
+  dragonTiger: DragonTigerStockSummary | null;
+  radarTradeDate: string | null;
+  radarRoleTag: string | null;
+  aiDeliberatedRole: AiDeliberatedStockRoleVerdict | null;
+  aiDeliberatedSector: AiDeliberatedSectorVerdict | null;
+}
+
+export type StockMidShortCyclePhase =
+  | 'BOTTOM_ACCUMULATION'
+  | 'BREAKOUT_START'
+  | 'UPTREND_HOLD'
+  | 'HIGH_DIVERGENCE'
+  | 'DOWNTREND_WEAK'
+  | 'OVERSOLD_REBOUND'
+  | 'INSUFFICIENT_DATA';
+
+export interface StockTradingTrapItem {
+  id: string;
+  category:
+    | 'INTRADAY_CHASING'
+    | 'BIAS_OVEREXTENSION'
+    | 'CHIP_DISTRIBUTION'
+    | 'DIVERGENCE_TRAP'
+    | 'KNIFE_CATCHING'
+    | 'T1_POSITION';
+  title: string;
+  severity: 'HIGH' | 'MEDIUM' | 'INFO';
+  triggered: boolean;
+  metricLabel: string;
+  detail: string;
+  actionAdvice: string;
+}
+
+export interface StockInsideOutsideCapitalAnalysis {
+  asOfDate: string | null;
+  availableDays: number;
+  regimeLabel:
+    | '机构吸筹·散户交筹'
+    | '主力派发·散户接盘'
+    | '全场抢筹共振'
+    | '缩量失血观望'
+    | '样本不足';
+  regimeSummary: string;
+  main1dCny: number | null;
+  main3dCny: number | null;
+  main5dCny: number | null;
+  main10dCny: number | null;
+  retail1dCny: number | null;
+  retail5dCny: number | null;
+  retail10dCny: number | null;
+  scissors5dCny: number | null; // main5d - retail5d
+  scissors10dCny: number | null; // main10d - retail10d
+  consecutiveMainInflowDays: number;
+  marginBalanceCny: number | null;
+  marginNetBuy1dCny: number | null;
+  marginNetBuy5dCny: number | null;
+  marginNetBuy10dCny: number | null;
+  marginTrendLabel: '杠杆加仓流入' | '杠杆兑现偿还' | '两融波动平稳' | '暂无两融明细';
+  primeCost20d: number | null;
+  primeCostSource: 'EASTMONEY_MAIN_COST' | 'VWAP20_PROXY' | 'UNAVAILABLE';
+  priceVsPrimeCostPct: number | null;
+  orgParticipatePct: number | null;
+  outerBuyRatioPct: number | null;
+  marketVolumeRatio5d: number | null;
+  marketMainNetCny: number | null;
+  dailySeries: Array<{
+    date: string;
+    mainNetCny: number;
+    superLargeNetCny: number;
+    largeNetCny: number;
+    retailNetCny: number;
+    marginNetBuyCny: number | null;
+  }>;
+}
+
+export interface StockMidShortTacticalProfile {
+  asOfDate: string | null;
+  cyclePhase: StockMidShortCyclePhase;
+  cycleLabel: string;
+  cycleSummary: string;
+  executionStance: string;
+  biasMa5Pct: number | null;
+  biasMa10Pct: number | null;
+  biasMa20Pct: number | null;
+  maAlignmentLabel: string;
+  bollUpper: number | null;
+  bollMid: number | null;
+  bollLower: number | null;
+  bollWidthPct: number | null;
+  bollPositionPct: number | null;
+  kdjSignal: string;
+  rsiSignal: string;
+  intradayVwapDeviationPct: number | null;
+  intradayUpperShadowPct: number | null;
+  ret5dPct: number | null;
+  ret10dPct: number | null;
+  ret20dPct: number | null;
+  ret60dPct: number | null;
+  maxDrawdown20dPct: number | null;
+  suggestedStopLossPrice: number | null;
+  tacticalLevels: Array<{
+    label: string;
+    price: number;
+    kind: 'RESISTANCE' | 'CURRENT' | 'COST' | 'SUPPORT' | 'STOP';
+    distancePct: number | null;
+  }>;
+  traps: StockTradingTrapItem[];
+  insideOutside: StockInsideOutsideCapitalAnalysis;
+}
+
+export interface StockPeerEnrichedRow extends StockBoardPeerItem {
+  peerRole: '空间领涨龙' | '容量中军' | '弹性前排' | '同步轮动' | '后排滞涨' | '承压领跌';
+}
+
+export interface StockSectorRelationshipDiagnostic {
+  boardCode: string;
+  boardName: string;
+  boardType: 'INDUSTRY' | 'CONCEPT' | 'STYLE_REGION';
+  targetPctChg: number | null;
+  boardPctChg: number | null;
+  excessAlphaPct: number | null;
+  relationLabel:
+    | '板块领涨核心'
+    | '主升同频共振'
+    | '逆势抗跌独狼'
+    | '掉队滞涨跟风'
+    | '放量拖累补跌'
+    | '同步弱势调整'
+    | '数据待补齐';
+  relationDetail: string;
+  boardWeatherLabel: string;
+  boardMainNetCny: number | null;
+  boardMainNetRatioPct: number | null;
+  targetTurnoverShareOfSamplePct: number | null;
+  targetRankByPct: number | null;
+  targetRankByMainNet: number | null;
+  targetRankByTurnoverRate: number | null;
+  targetRankByCircMv: number | null;
+  peerSampleCount: number;
+  boardAvgPeerPctChg: number | null;
+  targetPeerRole: StockPeerEnrichedRow['peerRole'] | null;
+  peers: StockPeerEnrichedRow[];
+}
+
+export type RealTimeTone = 'STRONG' | 'POSITIVE' | 'NEUTRAL' | 'CAUTION' | 'WEAK' | 'UNAVAILABLE';
+
+export interface StockRealTimeBoardRef {
+  boardCode: string;
+  boardName: string;
+  boardType: 'INDUSTRY' | 'CONCEPT' | 'STYLE_REGION';
+  pctChg: number | null;
+  mainNetCny: number | null;
+  leadStockName: string | null;
+  leadStockSymbol: string | null;
+}
+
+export interface StockRealTimePeerBenchmark {
+  symbol: string;
+  name: string;
+  price: number | null;
+  pctChg: number | null;
+  turnoverRatePct: number | null;
+  mainNetCny: number | null;
+  circMvCny: number | null;
+  peerRole: StockPeerEnrichedRow['peerRole'];
+  spreadVsTargetPct: number | null;
+  isTarget: boolean;
+}
+
+export type RealTimeQuantCheckStatus = 'PASS' | 'WARN' | 'MISSING';
+
+export interface StockRealTimeQuantCheckItem {
+  id:
+    | 'QUOTE_FRESHNESS'
+    | 'CROSS_DATE_KLINE'
+    | 'MULTI_DAY_CAPITAL'
+    | 'PEER_BREADTH'
+    | 'CROSS_SOURCE_ALIGNMENT';
+  label: string;
+  status: RealTimeQuantCheckStatus;
+  weightPct: number;
+  scorePct: number;
+  detail: string;
+}
+
+export type AShareSessionPhase =
+  | 'PRE_OPEN_CALL_AUCTION'
+  | 'MORNING_CONTINUOUS'
+  | 'LUNCH_BREAK'
+  | 'AFTERNOON_CONTINUOUS'
+  | 'CLOSE_CALL_AUCTION'
+  | 'POST_CLOSE'
+  | 'CLOSED_NON_TRADING_DAY';
+
+export interface StockBroadIndexBenchmark {
+  symbol: string;
+  name: string;
+  lastPrice: number | null;
+  changePct: number | null;
+  aboveMa5: boolean | null;
+  aboveMa20: boolean | null;
+  regimeTag: BroadIndexRegimeTag | null;
+  tradeDate: string | null;
+  origin: DataOriginTag;
+}
+
+export interface StockLimitSealMetrics {
+  limitState: 'LIMIT_UP' | 'NEAR_LIMIT_UP' | 'LIMIT_DOWN' | 'NEAR_LIMIT_DOWN' | 'NORMAL';
+  sealSide: 'BID' | 'ASK' | 'NONE';
+  sealPrice: number | null;
+  sealLots: number | null;
+  sealAmountCny: number | null;
+  sealToCircMvPct: number | null;
+  sealToTurnoverPct: number | null;
+  opposingFiveLevelLots: number | null;
+  sealStrengthLabel:
+    | '一字强封'
+    | '扎实封板'
+    | '常规封板'
+    | '薄弱封板·防炸板'
+    | '逼近涨停试盘'
+    | '跌停强封压盘'
+    | '跌停弱封观察'
+    | '未触及涨跌停';
+  sealRiskLevel: 'LOW' | 'MEDIUM' | 'HIGH' | 'N/A';
+  cognitionNote: string;
+}
+
+export interface StockTickPrintTierBreakdown {
+  buyLots: number;
+  sellLots: number;
+  neutralLots: number;
+  netLots: number;
+  buyCount: number;
+  sellCount: number;
+  sellSharePct: number | null;
+}
+
+export interface StockTickPrintStructure {
+  sampleCount: number;
+  windowStartTime: string | null;
+  windowEndTime: string | null;
+  totalVolumeLots: number;
+  buyVolumeLots: number;
+  sellVolumeLots: number;
+  netVolumeLots: number;
+  sampleTurnoverEstCny: number | null;
+  netLargeTickLots: number | null;
+  netLargeTickEstCny: number | null;
+  superLarge: StockTickPrintTierBreakdown;
+  large: StockTickPrintTierBreakdown;
+  smallMid: StockTickPrintTierBreakdown;
+  lateWindowSellSharePct: number | null;
+  atLimitUpTradeLots: number;
+  atLimitUpSellLots: number;
+  atLimitUpSellSharePct: number | null;
+  atLimitDownTradeLots: number;
+  atLimitDownBuyLots: number;
+  dominantSignature: string;
+  cognitionNote: string;
+}
+
+export interface StockCapitalCaliberReconciliation {
+  dailyMainNetCny: number | null;
+  dailyMainNetDate: string | null;
+  dailyCaliberDesc: string;
+  tickLargeNetLots: number | null;
+  tickLargeNetEstCny: number | null;
+  tickWindowDesc: string;
+  isDivergent: boolean;
+  reconciliationLabel:
+    | '同向共振偏强'
+    | '全天转强·尾窗分歧兑现'
+    | '全天流出·尾窗承接修复'
+    | '同向偏弱承压'
+    | '口径基本一致'
+    | '单一口径或样本不足';
+  cognitionNote: string;
+}
+
+export type StockCounterMarketLabel =
+  | '逆大盘走强'
+  | '逆势抗跌'
+  | '顺大盘同涨'
+  | '弱于大盘滞涨'
+  | '随大盘调整'
+  | '逆势补跌'
+  | '指数待同步';
+
+export interface StockMarketTapeContext {
+  tradeDate: string | null;
+  leaderCycleTradeDate: string | null;
+  dataScope: string | null;
+  universeCount: number | null;
+  advancingCount: number | null;
+  decliningCount: number | null;
+  flatCount: number | null;
+  advanceRatioPct: number | null;
+  limitUpCount: number | null;
+  limitDownCount: number | null;
+  brokenLimitUpCount: number | null;
+  bigRiseCount: number | null;
+  bigDropCount: number | null;
+  medianPctChg: number | null;
+  totalTurnoverYi: number | null;
+  turnoverDeltaPct: number | null;
+  largeVsSmallSpreadPct: number | null;
+  growthVsMainSpreadPct: number | null;
+  indexVsBreadthStatus: string | null;
+  styleVerdict: string | null;
+  styleDetailNote: string | null;
+  chasingLoopState: string | null;
+  prevLimitUpNextDayAvgPct: number | null;
+  prevLimitUpPromotionRatePct: number | null;
+  prevTop20NextDayAvgPct: number | null;
+  dipBuyingLoopState: string | null;
+  prevBottom20StabilizeRatePct: number | null;
+  tailDropP05Pct: number | null;
+  bigDropRatioPct: number | null;
+  marketVolumeRatioVs5d: number | null;
+  indexMa5BiasPct: number | null;
+  strongStockCatchDownRisk: boolean | null;
+  oversoldFourConditionsMetCount: number | null;
+  leaderCycleStage: string | null;
+  leaderCycleNote: string | null;
+  sealRatePct: number | null;
+  promotionRatePct: number | null;
+  todayMaxBoards: number | null;
+  prevMaxBoards: number | null;
+  heightTrendLabel: string | null;
+  hotThemes: string[];
+  marketMainFlowYi: number | null;
+  marketMarginNetYi: number | null;
+  dragonTigerCount: number | null;
+  sectorCount: number | null;
+  risingSectorCount: number | null;
+  fallingSectorCount: number | null;
+  mainlineCount: number | null;
+  retreatCount: number | null;
+  topRisingSectors: Array<{ industry: string; avgPctChg: number; limitUpCount: number; tierLevel: string | null }>;
+  topFallingSectors: Array<{ industry: string; avgPctChg: number; limitDownCount: number; tierLevel: string | null }>;
+  marketStage: string | null;
+  recommendedMode: string | null;
+  objectiveEdgePct: number | null;
+  suggestedPositionBandPct: [number, number] | null;
+  singleStockCapPct: number | null;
+  modeExclusionRule: string | null;
+  stageSummary: string | null;
+  aboveMa5Count: number | null;
+  aboveMa20Count: number | null;
+  totalIndicesCount: number;
+  broadIndices: StockBroadIndexBenchmark[];
+  tapeVerdictLabel: string;
+  tapeSummary: string;
+}
+
+export interface StockRealTimeCrossDateContext {
+  shanghaiToday: string;
+  shanghaiTime: string;
+  sessionPhase: AShareSessionPhase;
+  sessionPhaseLabel: string;
+  intradayProgressRatio: number;
+  quoteTradeDate: string | null;
+  quoteAgeCalendarDays: number | null;
+  isSameDayQuote: boolean;
+  dailyBarLatestDate: string | null;
+  dailyBarIncludesToday: boolean;
+  dailyBarLagTradingDays: number | null;
+  capitalFlowLatestDate: string | null;
+  marketSectorTradeDate: string | null;
+  leaderCycleTradeDate: string | null;
+  boardQuoteTradeDate?: string | null;
+  boardDateSource?:
+    | 'INHERITED_FROM_REALTIME_PROBE'
+    | 'MARKET_SECTOR_SNAPSHOT'
+    | 'UNAVAILABLE';
+  leaderCycleMatched?: boolean;
+  crossDateWarnings: string[];
+  ret3dPct: number | null;
+  ret5dPct: number | null;
+  ret10dPct: number | null;
+  ret20dPct: number | null;
+  ma5DevPct: number | null;
+  ma20DevPct: number | null;
+  atr14Pct: number | null;
+  todayAtrMultiple: number | null;
+  volVs5dAvgRatio: number | null;
+  consecutiveUpDownDays: number | null;
+  mainNet1dCny: number | null;
+  mainNet3dCny: number | null;
+  mainNet5dCny: number | null;
+  retailNet5dCny: number | null;
+  marketStage: string | null;
+  leaderCycleStage: string | null;
+  industryRankLabel: string | null;
+  broadIndices?: StockBroadIndexBenchmark[];
+  matchedIndexBenchmark?: StockBroadIndexBenchmark | null;
+  alphaVsIndexPct?: number | null;
+  counterMarketLabel?: StockCounterMarketLabel;
+  marketTape?: StockMarketTapeContext | null;
+}
+
+export interface StockRealTimeQuantQualityAudit {
+  overallScorePct: number;
+  qualityGrade: 'HIGH' | 'MEDIUM' | 'LOW';
+  freshnessStatus:
+    | 'INTRADAY_SYNCED'
+    | 'POST_CLOSE_ALIGNED'
+    | 'CROSS_DATE_LAG'
+    | 'INCOMPLETE';
+  freshnessLabel: string;
+  checks: StockRealTimeQuantCheckItem[];
+  missingFields: string[];
+  preScreenCompositeLabel:
+    | '板块领涨主升'
+    | '顺风同频走强'
+    | '逆势独立走强'
+    | '中军放量稳推'
+    | '冲高分歧承压'
+    | '掉队弱势滞涨'
+    | '板块退潮跟跌'
+    | '缩量横盘观望'
+    | '实时状态待补齐';
+  preScreenSelfLabel: string;
+  preScreenSectorLabel: StockSectorRelationshipDiagnostic['relationLabel'];
+  preScreenPeerLabel: string;
+}
+
+export interface StockRealTimeAiDeliberationRecord {
+  deliberationId: string;
+  symbol: string;
+  secName: string;
+  boardCode: string | null;
+  boardName: string | null;
+  tradeDate: string;
+  quoteEventTime: string | null;
+  providerUsed: LlmProvider;
+  modelUsed: string;
+  thinkingEffort: ThinkingEffort;
+  reasoningSummary: string | null;
+  tokenUsage: ResearchTokenUsage | null;
+  quantQualityScorePct: number;
+  quantQualityGrade: 'HIGH' | 'MEDIUM' | 'LOW';
+  compositeStateLabel:
+    | '板块领涨主升'
+    | '顺风同频走强'
+    | '逆势独立走强'
+    | '中军放量稳推'
+    | '冲高分歧承压'
+    | '掉队弱势滞涨'
+    | '板块退潮跟跌'
+    | '缩量横盘观望'
+    | '实时状态待补齐';
+  compositeTone: RealTimeTone;
+  selfStatusLabel: string;
+  selfTone: RealTimeTone;
+  sectorRelationLabel: StockSectorRelationshipDiagnostic['relationLabel'];
+  sectorTone: RealTimeTone;
+  peerCompetitionLabel: string;
+  competitionTone: RealTimeTone;
+  quantQualityAssessment:
+    | '高可信定量'
+    | '中等可信·局部有缺口'
+    | '低可信·跨日或样本不足';
+  confidencePct: number;
+  overrodeQuantPreScreen: boolean;
+  overrideSummary: string | null;
+  crossDateSynthesis: string;
+  intradayMicroJudgment: string;
+  sectorAndPeerJudgment: string;
+  actionPosture: string;
+  keyTriggers: string[];
+  riskWarnings: string[];
+  dataQualityCaveats: string[];
+  focusedQuestion?: string | null;
+  focusedAnswer?: string | null;
+  createdAt: string;
+}
+
+export type StockRealTimeAiFreshness =
+  | 'LIVE_ALIGNED'
+  | 'BOARD_CHANGED'
+  | 'QUOTE_UPDATED'
+  | 'PENDING_AI';
+
+export interface StockRealTimeStateDiagnosis {
+  symbol: string;
+  secName: string;
+  eventTime: string | null;
+  tradingStatusLabel: string;
+  syncedAt: string | null;
+  dataOrigin: DataOriginTag;
+  verdictSource: 'AI_DELIBERATED' | 'QUANT_PRESCREEN_PENDING_AI';
+  compositeStateLabel:
+    | '板块领涨主升'
+    | '顺风同频走强'
+    | '逆势独立走强'
+    | '中军放量稳推'
+    | '冲高分歧承压'
+    | '掉队弱势滞涨'
+    | '板块退潮跟跌'
+    | '缩量横盘观望'
+    | '实时状态待补齐';
+  compositeTone: RealTimeTone;
+  actionPosture: string;
+  summary: string;
+  drivers: string[];
+  quantQuality: StockRealTimeQuantQualityAudit;
+  crossDateContext: StockRealTimeCrossDateContext;
+  aiDeliberation: StockRealTimeAiDeliberationRecord | null;
+  aiFreshness: StockRealTimeAiFreshness;
+
+  selfState: {
+    tone: RealTimeTone;
+    statusLabel: string;
+    lastPrice: number | null;
+    prevClose: number | null;
+    openPrice: number | null;
+    highPrice: number | null;
+    lowPrice: number | null;
+    avgPrice: number | null;
+    pctChg: number | null;
+    vwapDevPct: number | null;
+    pullbackFromHighPct: number | null;
+    intradayRangePosPct: number | null;
+    vwapRangePosPct: number | null;
+    outerBuyRatioPct: number | null;
+    volumeRatio: number | null;
+    turnoverRatePct: number | null;
+    entrustRatioPct: number | null;
+    largeTickNetLots: number | null;
+    limitUpPrice: number | null;
+    limitDownPrice: number | null;
+    limitState: 'LIMIT_UP' | 'NEAR_LIMIT_UP' | 'LIMIT_DOWN' | 'NEAR_LIMIT_DOWN' | 'NORMAL';
+    priceVsPrimeCostPct: number | null;
+    cycleLabel: string | null;
+    sealMetrics?: StockLimitSealMetrics;
+    tickStructure?: StockTickPrintStructure;
+    capitalCaliber?: StockCapitalCaliberReconciliation;
+  };
+
+  sectorRelationState: {
+    tone: RealTimeTone;
+    boardCode: string | null;
+    boardName: string | null;
+    boardType: 'INDUSTRY' | 'CONCEPT' | 'STYLE_REGION' | null;
+    boardPctChg: number | null;
+    targetPctChg: number | null;
+    excessAlphaPct: number | null;
+    boardMainNetCny: number | null;
+    relationLabel: StockSectorRelationshipDiagnostic['relationLabel'];
+    boardWeatherLabel: string | null;
+    belongingBoardsCount: number;
+    upBoardsCount: number;
+    downBoardsCount: number;
+    flatBoardsCount: number;
+    multiBoardResonanceLabel: string;
+    strongestBoard: StockRealTimeBoardRef | null;
+    weakestBoard: StockRealTimeBoardRef | null;
+  };
+
+  peerCompetitionState: {
+    tone: RealTimeTone;
+    competitionRoleLabel: string;
+    peerSampleCount: number;
+    targetRankByPct: number | null;
+    targetRankByMainNet: number | null;
+    targetRankByTurnoverRate: number | null;
+    targetRankByCircMv: number | null;
+    targetPeerRole: StockPeerEnrichedRow['peerRole'] | null;
+    peersUpCount: number;
+    peersDownCount: number;
+    peersLimitUpCount: number;
+    boardAvgPeerPctChg: number | null;
+    gapToPctLeaderPct: number | null;
+    gapToBoardAvgPct: number | null;
+    pctLeader: StockRealTimePeerBenchmark | null;
+    mainNetLeader: StockRealTimePeerBenchmark | null;
+    capacityCore: StockRealTimePeerBenchmark | null;
+    keyCompetitors: StockRealTimePeerBenchmark[];
+  };
+}
+
+export interface StockResearchWorkspaceBundle {
+  symbol: string;
+  secName: string;
+  board: AShareBoard;
+  stStatus: StStatus;
+  asOfDate: string;
+  micro: StockResearchMicroSnapshot | null;
+  realtimeState: StockRealTimeStateDiagnosis;
+  capitalHorizons: StockCapitalHorizonSummary[];
+  tacticalProfile: StockMidShortTacticalProfile;
+  primarySectorRelation: StockSectorRelationshipDiagnostic | null;
+  diagnosis: StockFullDiagnosisSnapshot;
+  midShortFactors: MidShortFactorDecomposition | null;
+  dossier: StockIntelDossier | null;
+  dailyBars: DailyBar[];
+  financials: FinancialStatementRecord[];
+  announcements: AnnouncementItem[];
+  intelligenceEvents: IntelligenceEvent[];
+  stockForecasts: StockDeepSeekForecastRecord[];
+  qaMessages: IntelligenceQaMessage[];
+  portfolioHolding: StockPortfolioHoldingContext | null;
+  leaderContext: StockResearchLeaderLinkContext;
+  loadedAt: string;
+}
+
 
 
 

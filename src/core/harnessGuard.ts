@@ -412,12 +412,13 @@ export function getSkillDefinition(skillId: HarnessSkillId): HarnessSkillDef | u
 }
 
 export const DEEPSEEK_COMPLEX_MODEL = 'deepseek-v4-pro';
-export const MINIMAX_DEFAULT_MODEL = 'MiniMax-M2.7';
+export const MINIMAX_DEFAULT_MODEL = 'MiniMax-M4';
 
 export const DEEPSEEK_ALLOWLIST_MODELS = [
   'deepseek-v4-pro',
   'deepseek-reasoner',
   'deepseek-chat',
+  'deepseek-flash',
 ] as const;
 
 export const MINIMAX_ALLOWLIST_MODELS = [
@@ -428,6 +429,9 @@ export const MINIMAX_ALLOWLIST_MODELS = [
   'MiniMax-M2.7-highspeed',
   'MiniMax-M2.5',
   'MiniMax-M2.5-highspeed',
+  'MiniMax-M2.1',
+  'MiniMax-M2.1-highspeed',
+  'MiniMax-M2',
 ] as const;
 
 export const BUILTIN_LLM_MODEL_OPTIONS: readonly LlmModelOption[] = [
@@ -441,13 +445,19 @@ export const BUILTIN_LLM_MODEL_OPTIONS: readonly LlmModelOption[] = [
   {
     id: 'deepseek-reasoner',
     provider: 'DEEPSEEK',
-    label: 'DeepSeek Reasoner（R1 深度推理）',
+    label: 'DeepSeek Reasoner（R1 深度推理链）',
     supportsThinkingEffort: true,
   },
   {
     id: 'deepseek-chat',
     provider: 'DEEPSEEK',
     label: 'DeepSeek Chat（高效均衡分析）',
+    supportsThinkingEffort: false,
+  },
+  {
+    id: 'deepseek-flash',
+    provider: 'DEEPSEEK',
+    label: 'DeepSeek Flash（极速轻量响应）',
     supportsThinkingEffort: false,
   },
   {
@@ -466,7 +476,7 @@ export const BUILTIN_LLM_MODEL_OPTIONS: readonly LlmModelOption[] = [
   {
     id: 'MiniMax-M3',
     provider: 'MINIMAX',
-    label: 'MiniMax M3（均衡通用模型）',
+    label: 'MiniMax M3（均衡通用推演）',
     supportsThinkingEffort: true,
   },
   {
@@ -486,6 +496,30 @@ export const BUILTIN_LLM_MODEL_OPTIONS: readonly LlmModelOption[] = [
     id: 'MiniMax-M2.5',
     provider: 'MINIMAX',
     label: 'MiniMax M2.5（稳健多轮推理）',
+    supportsThinkingEffort: true,
+  },
+  {
+    id: 'MiniMax-M2.5-highspeed',
+    provider: 'MINIMAX',
+    label: 'MiniMax M2.5 Highspeed（高速多轮推理）',
+    supportsThinkingEffort: true,
+  },
+  {
+    id: 'MiniMax-M2.1',
+    provider: 'MINIMAX',
+    label: 'MiniMax M2.1（轻量稳健推理）',
+    supportsThinkingEffort: true,
+  },
+  {
+    id: 'MiniMax-M2.1-highspeed',
+    provider: 'MINIMAX',
+    label: 'MiniMax M2.1 Highspeed（极速轻量）',
+    supportsThinkingEffort: true,
+  },
+  {
+    id: 'MiniMax-M2',
+    provider: 'MINIMAX',
+    label: 'MiniMax M2（基础兼容模型）',
     supportsThinkingEffort: true,
   },
 ];

@@ -140,18 +140,18 @@ export const MarketSectorAiWorkbench: React.FC<MarketSectorAiWorkbenchProps> = (
   return (
     <section
       id="market-sector-ai-workbench"
-      className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900"
+      className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900 sm:p-4"
     >
       {/* Header */}
-      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-3 dark:border-slate-800">
+      <div className="flex flex-col gap-3 border-b border-slate-200 pb-3 dark:border-slate-800 lg:flex-row lg:items-start lg:justify-between">
         <div>
           <div className="flex items-center gap-2">
-            <Sparkles className="h-4 w-4 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+            <Sparkles className="h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400" aria-hidden="true" />
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
               大盘 · 板块 · 领涨领跌状态 AI 深度研判台
             </h2>
           </div>
-          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+          <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
             自动注入实时 8 大指数、全行业领涨/领跌数据与代表个股，强制用日常大白话解释因果；支持 DeepSeek 与 MiniMax 套餐模型及思考度调节
           </p>
         </div>
@@ -164,6 +164,7 @@ export const MarketSectorAiWorkbench: React.FC<MarketSectorAiWorkbenchProps> = (
             disabled={running}
             allowAutoOption
             autoOptionLabel={`智能默认 (${llmProviders?.defaultComplexModel ?? 'deepseek-v4-pro'})`}
+            className="flex-1 sm:flex-none"
             onChange={onRequestedModelChange}
           />
           <ThinkingEffortSelect
@@ -173,7 +174,7 @@ export const MarketSectorAiWorkbench: React.FC<MarketSectorAiWorkbenchProps> = (
             onChange={onThinkingEffortChange}
           />
           <span
-            className={`font-mono text-[11px] ${
+            className={`font-mono text-xs sm:text-[11px] ${
               anyLlmConfigured
                 ? 'text-emerald-700 dark:text-emerald-400'
                 : 'text-amber-700 dark:text-amber-400'
@@ -187,7 +188,7 @@ export const MarketSectorAiWorkbench: React.FC<MarketSectorAiWorkbenchProps> = (
       </div>
 
       {/* Presets */}
-      <div className="mt-3 flex flex-wrap gap-2">
+      <div className="no-scrollbar mt-3 flex flex-nowrap gap-2 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible">
         {presets.map((p) => (
           <button
             key={p.label}
@@ -197,7 +198,7 @@ export const MarketSectorAiWorkbench: React.FC<MarketSectorAiWorkbenchProps> = (
               onQuestionChange(p.prompt);
               onRunAnalysis(p.prompt, p.focus);
             }}
-            className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-sky-400 hover:bg-sky-50/60 hover:text-sky-800 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-200 dark:hover:border-sky-600 dark:hover:bg-sky-950/40"
+            className="min-h-[38px] shrink-0 whitespace-nowrap rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-sky-400 hover:bg-sky-50/60 hover:text-sky-800 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-200 dark:hover:border-sky-600 dark:hover:bg-sky-950/40 sm:min-h-0 sm:px-2.5"
           >
             {p.label}
           </button>
@@ -207,14 +208,14 @@ export const MarketSectorAiWorkbench: React.FC<MarketSectorAiWorkbenchProps> = (
       {/* Input Area */}
       <div className="mt-3 space-y-2">
         {focusSectorName && (
-          <div className="flex items-center justify-between rounded-md border border-sky-200 bg-sky-50/60 px-3 py-1.5 text-xs text-sky-900 dark:border-sky-900/60 dark:bg-sky-950/30 dark:text-sky-200">
+          <div className="flex items-center justify-between gap-2 rounded-md border border-sky-200 bg-sky-50/60 px-3 py-2 text-xs text-sky-900 dark:border-sky-900/60 dark:bg-sky-950/30 dark:text-sky-200 sm:py-1.5">
             <span>
               已聚焦注入板块：<strong className="font-semibold">{focusSectorName}</strong>（含其 Top 5 领涨股与 Top 5 领跌股完整量价状态）
             </span>
             <button
               type="button"
               onClick={onClearFocusSector}
-              className="text-[11px] underline hover:no-underline"
+              className="shrink-0 text-xs underline hover:no-underline sm:text-[11px]"
             >
               取消聚焦
             </button>
@@ -227,13 +228,13 @@ export const MarketSectorAiWorkbench: React.FC<MarketSectorAiWorkbenchProps> = (
             onChange={(e) => onQuestionChange(e.target.value)}
             rows={2}
             placeholder="输入您想让 AI 研判的大盘、板块或领涨/领跌状态问题..."
-            className="min-h-[60px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            className="min-h-[68px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 sm:min-h-[60px] sm:py-2 sm:text-xs"
           />
           <button
             type="button"
             disabled={running || !question.trim() || !anyLlmConfigured}
             onClick={() => onRunAnalysis()}
-            className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-sky-600 dark:hover:bg-sky-500 sm:w-36"
+            className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-sky-600 dark:hover:bg-sky-500 sm:min-h-0 sm:w-36"
           >
             {running ? (
               <>

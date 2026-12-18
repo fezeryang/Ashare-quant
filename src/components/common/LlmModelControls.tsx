@@ -11,58 +11,88 @@ export const DEFAULT_LLM_MODEL_OPTIONS: LlmModelOption[] = [
   {
     id: 'deepseek-v4-pro',
     provider: 'DEEPSEEK',
-    label: 'deepseek-v4-pro（复杂深度推演推荐）',
+    label: 'DeepSeek V4 Pro（复杂多源深度推演）',
     supportsThinkingEffort: true,
     recommendedForComplex: true,
   },
   {
     id: 'deepseek-reasoner',
     provider: 'DEEPSEEK',
-    label: 'deepseek-reasoner（深度推理链）',
+    label: 'DeepSeek Reasoner（R1 深度推理链）',
     supportsThinkingEffort: true,
   },
   {
     id: 'deepseek-chat',
     provider: 'DEEPSEEK',
-    label: 'deepseek-chat（轻量快速分析）',
+    label: 'DeepSeek Chat（高效均衡分析）',
+    supportsThinkingEffort: false,
+  },
+  {
+    id: 'deepseek-flash',
+    provider: 'DEEPSEEK',
+    label: 'DeepSeek Flash（极速轻量响应）',
     supportsThinkingEffort: false,
   },
   {
     id: 'MiniMax-M4',
     provider: 'MINIMAX',
-    label: 'MiniMax-M4（最新旗舰深度推演）',
+    label: 'MiniMax M4（最新旗舰深度推演）',
     supportsThinkingEffort: true,
     recommendedForComplex: true,
   },
   {
     id: 'MiniMax-M3.1-Flash',
     provider: 'MINIMAX',
-    label: 'MiniMax-M3.1-Flash（高速深度推理）',
+    label: 'MiniMax M3.1 Flash（高速深度推理）',
     supportsThinkingEffort: true,
   },
   {
     id: 'MiniMax-M3',
     provider: 'MINIMAX',
-    label: 'MiniMax-M3（均衡通用模型）',
+    label: 'MiniMax M3（均衡通用推演）',
     supportsThinkingEffort: true,
   },
   {
     id: 'MiniMax-M2.7',
     provider: 'MINIMAX',
-    label: 'MiniMax-M2.7（套餐深思模型）',
+    label: 'MiniMax M2.7（套餐深思模型）',
     supportsThinkingEffort: true,
     recommendedForComplex: true,
   },
   {
     id: 'MiniMax-M2.7-highspeed',
     provider: 'MINIMAX',
-    label: 'MiniMax-M2.7-highspeed（套餐极速推理）',
+    label: 'MiniMax M2.7 Highspeed（低延迟推理）',
     supportsThinkingEffort: true,
   },
   {
     id: 'MiniMax-M2.5',
     provider: 'MINIMAX',
-    label: 'MiniMax-M2.5（套餐稳健均衡）',
+    label: 'MiniMax M2.5（稳健多轮推理）',
+    supportsThinkingEffort: true,
+  },
+  {
+    id: 'MiniMax-M2.5-highspeed',
+    provider: 'MINIMAX',
+    label: 'MiniMax M2.5 Highspeed（高速多轮推理）',
+    supportsThinkingEffort: true,
+  },
+  {
+    id: 'MiniMax-M2.1',
+    provider: 'MINIMAX',
+    label: 'MiniMax M2.1（轻量稳健推理）',
+    supportsThinkingEffort: true,
+  },
+  {
+    id: 'MiniMax-M2.1-highspeed',
+    provider: 'MINIMAX',
+    label: 'MiniMax M2.1 Highspeed（极速轻量）',
+    supportsThinkingEffort: true,
+  },
+  {
+    id: 'MiniMax-M2',
+    provider: 'MINIMAX',
+    label: 'MiniMax M2（基础兼容模型）',
     supportsThinkingEffort: true,
   },
 ];
@@ -98,7 +128,7 @@ export function resolveDefaultComplexModel(
 ): string {
   if (llmProviders?.defaultComplexModel) return llmProviders.defaultComplexModel;
   if (llmProviders?.minimax?.configured && !llmProviders?.deepseek?.configured) {
-    return llmProviders.minimax.model || 'MiniMax-M2.7';
+    return llmProviders.minimax.model || 'MiniMax-M4';
   }
   return fallback;
 }
@@ -176,7 +206,7 @@ export const LlmModelSelect: React.FC<LlmModelSelectProps> = ({
       value={value}
       disabled={disabled}
       onChange={(e) => onChange(e.target.value)}
-      className={`min-w-0 max-w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-[11px] text-slate-700 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 ${className}`}
+      className={`min-h-[40px] w-full min-w-0 max-w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 font-mono text-xs text-slate-700 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 sm:min-h-0 sm:w-auto sm:py-1.5 sm:text-[11px] ${className}`}
     >
       {allowAutoOption && <option value="">{activeDefaultLabel}</option>}
       <optgroup label={`DeepSeek 系列${llmProviders ? (dsReady ? ' (已就绪)' : ' (未配密钥)') : ''}`}>
@@ -221,7 +251,7 @@ export const ThinkingEffortSelect: React.FC<ThinkingEffortSelectProps> = ({
       disabled={disabled}
       onChange={(e) => onChange(e.target.value as ThinkingEffort)}
       title="调节模型内部思维链推演深度：复杂结构分析建议使用深度推演或极限深推"
-      className={`min-w-0 max-w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 ${className}`}
+      className={`min-h-[40px] w-full min-w-0 max-w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 sm:min-h-0 sm:w-auto sm:py-1.5 sm:text-[11px] ${className}`}
     >
       {THINKING_EFFORT_OPTIONS.map((opt) => (
         <option key={opt.value} value={opt.value}>
@@ -261,22 +291,22 @@ export const LlmReasoningSummaryBox: React.FC<LlmReasoningSummaryBoxProps> = ({
       data-testid="llm-reasoning-summary-box"
       className={`group rounded-lg border border-indigo-200/80 bg-indigo-50/35 dark:border-indigo-900/50 dark:bg-indigo-950/20 ${className}`}
     >
-      <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-2 text-[11px] font-medium text-indigo-900 dark:text-indigo-200">
+      <summary className="flex min-h-[42px] cursor-pointer list-none items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-indigo-900 dark:text-indigo-200 sm:min-h-0 sm:text-[11px]">
         <span className="inline-flex flex-wrap items-center gap-1.5">
           <BrainCircuit className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
           <span>AI 深度推理过程摘要</span>
-          <span className="font-mono text-[10px] text-indigo-700/80 dark:text-indigo-300/80">
+          <span className="font-mono text-[11px] text-indigo-700/80 dark:text-indigo-300/80 sm:text-[10px]">
             · {providerLabel}
             {modelUsed ? ` / ${modelUsed}` : ''}
             {effortLabel ? ` · ${effortLabel}` : ''}
           </span>
         </span>
         <ChevronDown
-          className="h-3.5 w-3.5 shrink-0 text-indigo-500 transition-transform group-open:rotate-180"
+          className="h-4 w-4 shrink-0 text-indigo-500 transition-transform group-open:rotate-180 sm:h-3.5 sm:w-3.5"
           aria-hidden="true"
         />
       </summary>
-      <div className="border-t border-indigo-200/60 px-3 py-2.5 text-[11px] leading-relaxed whitespace-pre-wrap text-slate-700 dark:border-indigo-900/40 dark:text-slate-300">
+      <div className="border-t border-indigo-200/60 px-3 py-2.5 text-xs leading-relaxed whitespace-pre-wrap text-slate-700 dark:border-indigo-900/40 dark:text-slate-300 sm:text-[11px]">
         {cleaned}
       </div>
     </details>
